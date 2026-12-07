@@ -69,17 +69,22 @@ public class TwilioAccountHandler extends BaseBridgeHandler {
     public void initialize() {
         config = getConfigAs(TwilioAccountConfiguration.class);
 
+        // If the user turned cloud webhooks off, drop our registration with the shared service.
+        // The webhook is only actually removed from the cloud when no account still wants it.
+        if (!config.useCloudWebhook) {
+            cloudWebhookService.unregister(getThing().getUID().getAsString());
+        }
+
         String accountSid = config.accountSid;
         if (accountSid == null || accountSid.isBlank()) {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.CONFIGURATION_ERROR,
+            updateStatus(ThingStatusDetail.CONFIGURATION_ERROR,
                     "@text/offline.configuration-error.missing-account-sid");
             return;
         }
 
         String authToken = config.authToken;
         if (authToken == null || authToken.isBlank()) {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.CONFIGURATION_ERROR,
-                    "@text/offline.configuration-error.missing-auth-token");
+            updateStatus(ThingStatusDetail.CONFIGURATION_ERROR, "@text/offline.configuration-error.missing-auth-token");
             return;
         }
 
@@ -97,6 +102,12 @@ public class TwilioAccountHandler extends BaseBridgeHandler {
         }
         apiClient = null;
         super.dispose();
+    }
+
+    @Override
+    public void handleRemoval() {
+        cloudWebhookService.unregister(getThing().getUID().getAsString());
+        super.handleRemoval();
     }
 
     @Override
@@ -183,7 +194,7 @@ public class TwilioAccountHandler extends BaseBridgeHandler {
     private void asyncValidateAccount() {
         TwilioApiClient client = apiClient;
         if (client == null) {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.CONFIGURATION_ERROR,
+            updateStatus(ThingStatusDetail.CONFIGURATION_ERROR,
                     "@text/offline.configuration-error.api-client-not-initialized");
             return;
         }
@@ -191,18 +202,18 @@ public class TwilioAccountHandler extends BaseBridgeHandler {
         try {
             if (client.validateAccount()) {
                 if (config.useCloudWebhook) {
-                    cloudWebhookService.register();
+                    cloudWebhookService.register(getThing().getUID().getAsString());
                 }
                 updateStatus(ThingStatus.ONLINE);
             } else {
-                updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.CONFIGURATION_ERROR,
+                updateStatus(ThingStatusDetail.CONFIGURATION_ERROR,
                         "@text/offline.configuration-error.account-inactive");
             }
         } catch (TwilioApiException e) {
             if (e.isConfigurationError()) {
-                updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.CONFIGURATION_ERROR, e.getMessage());
+                updateStatus(ThingStatusDetail.CONFIGURATION_ERROR, e.getMessage());
             } else {
-                updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR, e.getMessage());
+                updateStatus(ThingStatusDetail.COMMUNICATION_ERROR, e.getMessage());
             }
             logger.debug("Failed to validate Twilio account: {}", e.getMessage());
         }

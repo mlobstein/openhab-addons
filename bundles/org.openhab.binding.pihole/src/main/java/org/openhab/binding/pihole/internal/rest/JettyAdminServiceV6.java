@@ -20,12 +20,10 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Optional;
 
-import javax.ws.rs.core.UriBuilder;
-
 import org.eclipse.jdt.annotation.NonNullByDefault;
 import org.eclipse.jdt.annotation.Nullable;
 import org.eclipse.jetty.client.HttpClient;
-import org.eclipse.jetty.client.util.StringContentProvider;
+import org.eclipse.jetty.client.StringRequestContent;
 import org.eclipse.jetty.http.HttpHeader;
 import org.eclipse.jetty.http.HttpMethod;
 import org.openhab.binding.pihole.internal.PiHoleException;
@@ -49,6 +47,8 @@ import org.slf4j.LoggerFactory;
 
 import com.google.gson.Gson;
 
+import jakarta.ws.rs.core.UriBuilder;
+
 /**
  * @author Gaël L'hopital - Initial contribution
  */
@@ -65,7 +65,6 @@ public class JettyAdminServiceV6 extends AdminService {
 
     private @Nullable String sid;
     private @Nullable Instant sessionValidity;
-    private @Nullable Instant midnightUtc;
 
     public JettyAdminServiceV6(String token, URI baseUrl, HttpClient client, Gson gson) {
         super(client, gson);
@@ -85,7 +84,7 @@ public class JettyAdminServiceV6 extends AdminService {
     private String updateSid() throws PiHoleException {
         logger.debug("Get or update session ID");
         var request = client.newRequest(authURI).timeout(TIMEOUT_SECONDS, SECONDS).method(HttpMethod.POST)
-                .header(HttpHeader.ACCEPT, "application/json").content(new StringContentProvider(tokenJson));
+                .headers(h -> h.add(HttpHeader.ACCEPT, "application/json")).body(new StringRequestContent(tokenJson));
         var content = send(request).getContentAsString();
         logger.debug("Session update request answer: {}", content);
 
@@ -110,18 +109,6 @@ public class JettyAdminServiceV6 extends AdminService {
         return updateSid();
     }
 
-    private long getTodayMidnight() {
-        Instant now = Instant.now();
-        Instant local = midnightUtc;
-
-        if (local == null || now.minus(1, ChronoUnit.DAYS).isAfter(local)) {
-            local = now.truncatedTo(ChronoUnit.DAYS);
-            midnightUtc = local;
-        }
-
-        return local.getEpochSecond();
-    }
-
     @Override
     public Optional<DnsStatistics> summary() throws PiHoleException {
         logger.debug("Building the as if it was a v5 API");
@@ -132,9 +119,12 @@ public class JettyAdminServiceV6 extends AdminService {
 
         DnsBlockingAnswer blockingAnswer = get(dnsBlockingURI, DnsBlockingAnswer.class);
 
-        long todayMidnight = getTodayMidnight();
-        StatDatabaseSummary statDatabase = get(databaseSummaryURI, StatDatabaseSummary.class, "from",
-                Long.toString(todayMidnight), "until", Long.toString(todayMidnight + 24 * 60 * 60));
+        Instant now = Instant.now();
+        String oneDayAgo = Long.toString(now.minus(24, ChronoUnit.HOURS).getEpochSecond());
+        String toNow = Long.toString(now.getEpochSecond());
+
+        StatDatabaseSummary statDatabase = get(databaseSummaryURI, StatDatabaseSummary.class, "from", oneDayAgo,
+                "until", toNow);
 
         HistoryClients historyClients = get(historyClientsURI, HistoryClients.class, "N", "0");
         ConfigAnswer configAnswer = get(configURI, ConfigAnswer.class);
@@ -143,12 +133,13 @@ public class JettyAdminServiceV6 extends AdminService {
 
         DnsStatistics translated = new DnsStatistics(gravity.domainsBeingBlocked(), statDatabase.sumQueries(),
                 statDatabase.sumBlocked(), statDatabase.percentBlocked(), statQueries.uniqueDomains(),
-                statQueries.forwarded(), statQueries.cached(), historyClients.clients().size(), null,
-                statQueries.types().all(), replies.unknown(), replies.nodata(), replies.nxdomain(), replies.cname(),
-                replies.ip(), replies.domain(), replies.rrname(), replies.servfail(), replies.refused(),
-                replies.notimp(), replies.other(), replies.dnssec(), replies.none(), replies.blob(), replies.all(),
-                configAnswer.config().misc().privacylevel(), blockingAnswer.blocking(), new GravityLastUpdated(
-                        configAnswer.config().files().gravity() != null, gravity.lastUpdate(), relative));
+                statQueries.forwarded(), statQueries.cached(), historyClients.clients().size(),
+                statAnswer.clients().active(), statQueries.types().all(), replies.unknown(), replies.nodata(),
+                replies.nxdomain(), replies.cname(), replies.ip(), replies.domain(), replies.rrname(),
+                replies.servfail(), replies.refused(), replies.notimp(), replies.other(), replies.dnssec(),
+                replies.none(), replies.blob(), replies.all(), configAnswer.config().misc().privacylevel(),
+                blockingAnswer.blocking(), new GravityLastUpdated(configAnswer.config().files().gravity() != null,
+                        gravity.lastUpdate(), relative));
 
         return Optional.of(translated);
     }
@@ -166,15 +157,21 @@ public class JettyAdminServiceV6 extends AdminService {
     }
 
     private void post(URI targetURI, Object object) throws PiHoleException {
+        String sid = getSid();
         var request = client.newRequest(targetURI).timeout(TIMEOUT_SECONDS, SECONDS).method(HttpMethod.POST)
-                .header(HttpHeader.ACCEPT, "application/json").header("sid", getSid())
-                .content(new StringContentProvider(gson.toJson(object)));
+                .headers(h -> {
+                    h.add(HttpHeader.ACCEPT, "application/json");
+                    h.add("sid", sid);
+                }).body(new StringRequestContent(gson.toJson(object)));
         send(request);
     }
 
     private <T> T get(URI targetURI, Class<T> clazz, @Nullable Object... params) throws PiHoleException {
-        var request = client.newRequest(targetURI).timeout(TIMEOUT_SECONDS, SECONDS)
-                .header(HttpHeader.ACCEPT, "application/json").header("sid", getSid());
+        String sid = getSid();
+        var request = client.newRequest(targetURI).timeout(TIMEOUT_SECONDS, SECONDS).headers(h -> {
+            h.add(HttpHeader.ACCEPT, "application/json");
+            h.add("sid", sid);
+        });
 
         if (params.length % 2 != 0) {
             throw new IllegalArgumentException("params count must be even");

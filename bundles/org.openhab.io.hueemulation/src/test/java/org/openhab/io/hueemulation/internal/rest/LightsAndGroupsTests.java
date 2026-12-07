@@ -22,7 +22,7 @@ import static org.mockito.Mockito.verify;
 import java.io.IOException;
 
 import org.eclipse.jdt.annotation.NonNullByDefault;
-import org.eclipse.jetty.client.api.ContentResponse;
+import org.eclipse.jetty.client.ContentResponse;
 import org.glassfish.jersey.server.ResourceConfig;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -330,6 +330,25 @@ public class LightsAndGroupsTests {
         stateColorBulb = assertInstanceOf(HueStateColorBulb.class, hueLightEntry.state);
         assertThat(stateColorBulb.on, is(true));
         assertThat(stateColorBulb.bri, is(200));
+    }
+
+    @Test
+    public void changeOnAndInvalidBriValues() throws Exception {
+        HueLightEntry hueLightEntry = cs.ds.lights.get("2");
+        assertNotNull(hueLightEntry);
+        HueStateColorBulb stateColorBulb = assertInstanceOf(HueStateColorBulb.class, hueLightEntry.state);
+        assertThat(stateColorBulb.on, is(false));
+        assertThat(stateColorBulb.bri, is(1));
+
+        String body = "{'on':true,'bri':0}";
+        ContentResponse response = commonSetup.sendPut("/testuser/lights/2/state", body);
+        assertThat(response.getStatus(), is(200));
+        assertThat(response.getContentAsString(), containsString("success"));
+        hueLightEntry = cs.ds.lights.get("2");
+        assertNotNull(hueLightEntry);
+        stateColorBulb = assertInstanceOf(HueStateColorBulb.class, hueLightEntry.state);
+        assertThat(stateColorBulb.on, is(true));
+        assertThat(stateColorBulb.bri, is(1));
     }
 
     @Test

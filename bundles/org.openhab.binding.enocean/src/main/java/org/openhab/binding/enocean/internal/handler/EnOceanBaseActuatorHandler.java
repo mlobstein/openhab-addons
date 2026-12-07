@@ -19,6 +19,7 @@ import java.util.Collections;
 import java.util.Set;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiConsumer;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -31,6 +32,8 @@ import org.openhab.binding.enocean.internal.eep.EEPType;
 import org.openhab.binding.enocean.internal.eep.StateMachineProvider;
 import org.openhab.binding.enocean.internal.messages.BasePacket;
 import org.openhab.binding.enocean.internal.statemachine.STMStateMachine;
+import org.openhab.binding.enocean.internal.statemachine.STMTransitionConfiguration;
+import org.openhab.binding.enocean.internal.statemachine.STMWatchdog;
 import org.openhab.core.config.core.Configuration;
 import org.openhab.core.library.types.OnOffType;
 import org.openhab.core.library.types.StringType;
@@ -41,10 +44,12 @@ import org.openhab.core.thing.ChannelUID;
 import org.openhab.core.thing.Thing;
 import org.openhab.core.thing.ThingStatus;
 import org.openhab.core.thing.ThingTypeUID;
+import org.openhab.core.thing.binding.builder.ThingBuilder;
 import org.openhab.core.thing.link.ItemChannelLinkRegistry;
 import org.openhab.core.thing.type.ChannelTypeUID;
 import org.openhab.core.types.Command;
 import org.openhab.core.types.RefreshType;
+import org.openhab.core.types.State;
 import org.openhab.core.util.HexUtils;
 
 /**
@@ -105,8 +110,85 @@ public class EnOceanBaseActuatorHandler extends EnOceanBaseSensorHandler {
         config = getConfigAs(EnOceanActuatorConfig.class);
     }
 
+    @Override
+    protected boolean applyThingStructureUpdates() {
+        EnOceanActuatorConfig localConfig = getConfiguration();
+        if (localConfig.sendingEEPId.isEmpty()) {
+            return false;
+        }
+
+        EEPType localEEPType;
+        try {
+            localEEPType = EEPType.getType(localConfig.sendingEEPId);
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+
+        if (!(EEPFactory.createEEP(localEEPType) instanceof StateMachineProvider<?, ?> stmEEP)) {
+            return false;
+        }
+
+        Thing thing = getThing();
+        Set<String> channelsToRemove = stmEEP.getChannelsToRemove(thing);
+        if (channelsToRemove.isEmpty()) {
+            return false;
+        }
+
+        ThingBuilder thingBuilder = editThing();
+        boolean changed = false;
+        for (String channelId : channelsToRemove) {
+            Channel channel = thing.getChannel(channelId);
+            if (channel != null) {
+                thingBuilder.withoutChannel(channel.getUID());
+                changed = true;
+            }
+        }
+
+        if (changed) {
+            updateThing(thingBuilder.build());
+            return true;
+        }
+        return false;
+    }
+
     protected EnOceanActuatorConfig getConfiguration() {
         return (EnOceanActuatorConfig) config;
+    }
+
+    /**
+     * Overrides updateChannels() to prevent a channel add/remove loop.
+     * The base class re-creates all autoCreate channels advertised by EEPType. For StateMachineProvider EEPs,
+     * some channels are intentionally absent depending on the config mode. This override removes them again
+     * immediately after the base-class pass so the Thing structure stays stable across re-initialization cycles.
+     */
+    @Override
+    protected void updateChannels() {
+        super.updateChannels();
+
+        EEPType localEEPType = sendingEEPType;
+        if (localEEPType == null) {
+            return;
+        }
+        if (!(EEPFactory.createEEP(localEEPType) instanceof StateMachineProvider<?, ?> stmEEP)) {
+            return;
+        }
+        Set<String> toRemove = stmEEP.getChannelsToRemove(getThing());
+        if (toRemove.isEmpty()) {
+            return;
+        }
+        Thing thing = getThing();
+        ThingBuilder thingBuilder = editThing();
+        boolean changed = false;
+        for (String channelId : toRemove) {
+            Channel channel = thing.getChannel(channelId);
+            if (channel != null) {
+                thingBuilder.withoutChannel(channel.getUID());
+                changed = true;
+            }
+        }
+        if (changed) {
+            updateThing(thingBuilder.build());
+        }
     }
 
     @Override
@@ -169,6 +251,15 @@ public class EnOceanBaseActuatorHandler extends EnOceanBaseSensorHandler {
             String senderIdHex = getConfiguration().senderId;
             boolean hasSenderId = senderIdHex != null && !senderIdHex.isEmpty();
             if (hasSenderId || validateSenderIdOffset(getConfiguration().senderIdOffset)) {
+                // Initialize state machine if the sending EEP provides one
+                stopStateMachine();
+                if (EEPFactory.createEEP(localEEPType) instanceof StateMachineProvider<?, ?> stmEEP) {
+                    STMTransitionConfiguration<?, ?> transConfig = stmEEP.getTransitionConfiguration(getThing());
+                    if (transConfig != null) {
+                        stm = buildStateMachine(stmEEP, transConfig);
+                        restoreStateMachineState(stmEEP);
+                    }
+                }
                 return initializeIdForSending();
             } else {
                 configurationErrorDescription = "Sender Id is not valid for bridge";
@@ -339,6 +430,59 @@ public class EnOceanBaseActuatorHandler extends EnOceanBaseSensorHandler {
         if (refreshJob != null) {
             refreshJob.cancel(true);
             this.refreshJob = null;
+        }
+        stopStateMachine();
+    }
+
+    private void stopStateMachine() {
+        STMStateMachine<?, ?> localStm = stm;
+        if (localStm != null) {
+            localStm.dispose();
+        }
+        stm = null;
+    }
+
+    @SuppressWarnings({ "unchecked", "rawtypes" })
+    private STMStateMachine<?, ?> buildStateMachine(StateMachineProvider<?, ?> stmEEP,
+            STMTransitionConfiguration<?, ?> transConfig) {
+        STMStateMachine stm = STMStateMachine.build((STMTransitionConfiguration) transConfig,
+                (Enum) stmEEP.getInitialState(), scheduler, this::onStateChanged);
+        StateMachineProvider smProvider = (StateMachineProvider) stmEEP;
+        for (Object action : smProvider.getRequiredCallbackActions(getThing())) {
+            stm.register((Enum) action, this::processStoredCommand);
+        }
+        for (Object watchdog : smProvider.getWatchdogs(getThing())) {
+            stm.registerWatchdog((STMWatchdog) watchdog, this::onWatchdogTimeout);
+        }
+        for (Object action : smProvider.getRetryActions(getThing())) {
+            stm.register((Enum) action, this::resendRetryCommand);
+        }
+        BiConsumer<String, State> channelUpdater = this::updateState;
+        stm.registerChannelUpdater(channelUpdater);
+        return stm;
+    }
+
+    private void onWatchdogTimeout(Object timedOutState) {
+        logger.warn("{}: No feedback from the actuator while in state {}. "
+                + "Make sure the actuator reports its movements, e.g. for an Eltako FSB14 it must be in the "
+                + "feedback list of the FAM14 and the FAM14 must send its confirmation telegrams to the "
+                + "network of the gateway (see the binding documentation).", thing.getUID(), timedOutState);
+    }
+
+    private void resendRetryCommand() {
+        STMStateMachine<?, ?> stateMachine = stm;
+        if (stateMachine == null) {
+            return;
+        }
+        String channel = stateMachine.getRetryChannel();
+        Command command = stateMachine.getRetryCommand();
+        if (channel != null && command != null) {
+            logger.debug("{}: Sending {} for channel {} again", thing.getUID(), command, channel);
+            try {
+                sendMessage(new ChannelUID(thing.getUID(), channel), command);
+            } catch (IllegalArgumentException e) {
+                logger.warn("Exception while sending telegram!", e);
+            }
         }
     }
 

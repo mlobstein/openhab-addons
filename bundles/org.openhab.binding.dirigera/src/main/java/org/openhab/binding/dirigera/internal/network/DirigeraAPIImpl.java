@@ -22,10 +22,10 @@ import java.util.concurrent.TimeoutException;
 
 import org.eclipse.jdt.annotation.NonNullByDefault;
 import org.eclipse.jdt.annotation.Nullable;
+import org.eclipse.jetty.client.ContentResponse;
 import org.eclipse.jetty.client.HttpClient;
-import org.eclipse.jetty.client.api.ContentResponse;
-import org.eclipse.jetty.client.api.Request;
-import org.eclipse.jetty.client.util.StringContentProvider;
+import org.eclipse.jetty.client.Request;
+import org.eclipse.jetty.client.StringRequestContent;
 import org.eclipse.jetty.http.HttpHeader;
 import org.eclipse.jetty.websocket.api.annotations.WebSocket;
 import org.json.JSONArray;
@@ -44,6 +44,7 @@ import org.slf4j.LoggerFactory;
  * {@link DirigeraAPIImpl} provides easy access towards REST API
  *
  * @author Bernd Weymann - Initial contribution
+ * @author Bernd Weymann - add device set handling
  */
 @WebSocket
 @NonNullByDefault
@@ -60,7 +61,8 @@ public class DirigeraAPIImpl implements DirigeraAPI {
 
     private Request addAuthorizationHeader(Request sourceRequest) {
         if (!gateway.getToken().isBlank()) {
-            return sourceRequest.header(HttpHeader.AUTHORIZATION, "Bearer " + gateway.getToken());
+            sourceRequest.headers(h -> h.add(HttpHeader.AUTHORIZATION, "Bearer " + gateway.getToken()));
+            return sourceRequest;
         } else {
             logger.warn("DIRIGERA API Cannot operate with token {}", gateway.getToken());
             return sourceRequest;
@@ -82,6 +84,7 @@ public class DirigeraAPIImpl implements DirigeraAPI {
             }
             return statusObject;
         } catch (InterruptedException | TimeoutException | ExecutionException | JSONException e) {
+            checkInterruptedException(e);
             logger.warn("DIRIGERA API Exception calling {}", url);
             statusObject = getErrorJson(500, e.getMessage());
             return statusObject;
@@ -103,6 +106,7 @@ public class DirigeraAPIImpl implements DirigeraAPI {
             }
             return statusObject;
         } catch (InterruptedException | TimeoutException | ExecutionException | JSONException e) {
+            checkInterruptedException(e);
             logger.warn("DIRIGERA API Exception calling {}", url);
             statusObject = getErrorJson(500, e.getMessage());
             return statusObject;
@@ -120,6 +124,7 @@ public class DirigeraAPIImpl implements DirigeraAPI {
                 logger.warn("DIRIGERA API Scene trigger failed with {}", responseStatus);
             }
         } catch (InterruptedException | TimeoutException | ExecutionException e) {
+            checkInterruptedException(e);
             logger.warn("DIRIGERA API Exception calling {}", url);
         }
     }
@@ -132,15 +137,44 @@ public class DirigeraAPIImpl implements DirigeraAPI {
     }
 
     @Override
+    public int sendSetAttributes(String setId, JSONObject attributes) {
+        String url = String.format(DEVICE_SET_URL, gateway.getIpAddress(), setId);
+        JSONObject data = new JSONObject();
+        data.put(JSON_KEY_ATTRIBUTES, attributes);
+        JSONArray dataArray = new JSONArray();
+        dataArray.put(data);
+        StringRequestContent stringProvider = new StringRequestContent("application/json", dataArray.toString(),
+                StandardCharsets.UTF_8);
+        Request deviceRequest = httpClient.newRequest(url).method("PATCH")
+                .headers(h -> h.add(HttpHeader.CONTENT_TYPE, "application/json")).body(stringProvider);
+
+        int responseStatus = 500;
+        try {
+            ContentResponse response = addAuthorizationHeader(deviceRequest).timeout(10, TimeUnit.SECONDS).send();
+            responseStatus = response.getStatus();
+            if (responseStatus == 200 || responseStatus == 202) {
+                logger.debug("DIRIGERA API send set finished {} with {} {}", url, dataArray, responseStatus);
+            } else {
+                logger.warn("DIRIGERA API send set failed {} with {} {}", url, dataArray, responseStatus);
+            }
+            return responseStatus;
+        } catch (InterruptedException | TimeoutException | ExecutionException e) {
+            checkInterruptedException(e);
+            logger.warn("DIRIGERA API send set to {} with {} failed: {}", url, dataArray, e.getMessage());
+            return responseStatus;
+        }
+    }
+
+    @Override
     public int sendPatch(String id, JSONObject data) {
         String url = String.format(DEVICE_URL, gateway.getIpAddress(), id);
         // pack attributes into data json and then into an array
         JSONArray dataArray = new JSONArray();
         dataArray.put(data);
-        StringContentProvider stringProvider = new StringContentProvider("application/json", dataArray.toString(),
+        StringRequestContent stringProvider = new StringRequestContent("application/json", dataArray.toString(),
                 StandardCharsets.UTF_8);
         Request deviceRequest = httpClient.newRequest(url).method("PATCH")
-                .header(HttpHeader.CONTENT_TYPE, "application/json").content(stringProvider);
+                .headers(h -> h.add(HttpHeader.CONTENT_TYPE, "application/json")).body(stringProvider);
 
         int responseStatus = 500;
         try {
@@ -153,6 +187,7 @@ public class DirigeraAPIImpl implements DirigeraAPI {
             }
             return responseStatus;
         } catch (InterruptedException | TimeoutException | ExecutionException e) {
+            checkInterruptedException(e);
             logger.warn("DIRIGERA API send failed {} failed {} {}", url, dataArray, e.getMessage());
             return responseStatus;
         }
@@ -174,6 +209,7 @@ public class DirigeraAPIImpl implements DirigeraAPI {
             }
             return image;
         } catch (InterruptedException | ExecutionException | TimeoutException e) {
+            checkInterruptedException(e);
             logger.warn("DIRIGERA API call to {} failed {}", imageURL, e.getMessage());
             return image;
         }
@@ -194,6 +230,7 @@ public class DirigeraAPIImpl implements DirigeraAPI {
             }
             return statusObject;
         } catch (InterruptedException | TimeoutException | ExecutionException | JSONException e) {
+            checkInterruptedException(e);
             logger.warn("DIRIGERA API Exception calling {}", url);
             statusObject = getErrorJson(-1, e.getMessage());
             return statusObject;
@@ -205,10 +242,10 @@ public class DirigeraAPIImpl implements DirigeraAPI {
         String url = String.format(SCENES_URL, gateway.getIpAddress());
         String sceneTemplate = ResourceReader.getResource(TEMPLATE_CLICK_SCENE);
         String payload = String.format(sceneTemplate, uuid, "openHAB Shortcut Proxy", clickPattern, "0", controllerId);
-        StringContentProvider stringProvider = new StringContentProvider("application/json", payload,
+        StringRequestContent stringProvider = new StringRequestContent("application/json", payload,
                 StandardCharsets.UTF_8);
         Request sceneCreateRequest = httpClient.newRequest(url).method("POST")
-                .header(HttpHeader.CONTENT_TYPE, "application/json").content(stringProvider);
+                .headers(h -> h.add(HttpHeader.CONTENT_TYPE, "application/json")).body(stringProvider);
 
         int responseStatus = 500;
         String responseUUID = "";
@@ -228,6 +265,7 @@ public class DirigeraAPIImpl implements DirigeraAPI {
                     logger.warn("DIRIGERA API send {} to {} failed with status {}", payload, url, response.getStatus());
                 }
             } catch (InterruptedException | TimeoutException | ExecutionException | JSONException e) {
+                checkInterruptedException(e);
                 logger.warn("DIRIGERA API call to {} failed {}", url, e.getMessage());
             }
             logger.debug("DIRIGERA API createScene failed {} retries remaining", retryCounter);
@@ -254,6 +292,7 @@ public class DirigeraAPIImpl implements DirigeraAPI {
                     logger.warn("DIRIGERA API send {} failed with status {}", url, response.getStatus());
                 }
             } catch (InterruptedException | TimeoutException | ExecutionException e) {
+                checkInterruptedException(e);
                 logger.warn("DIRIGERA API call to {} failed {}", url, e.getMessage());
             }
             logger.debug("DIRIGERA API deleteScene failed with status {}, {} retries remaining", responseStatus,
@@ -266,5 +305,11 @@ public class DirigeraAPIImpl implements DirigeraAPI {
         String error = String.format(
                 "{\"http-error-flag\":true,\"http-error-status\":%s,\"http-error-message\":\"%s\"}", status, message);
         return new JSONObject(error);
+    }
+
+    private void checkInterruptedException(Exception e) {
+        if (e instanceof InterruptedException) {
+            Thread.currentThread().interrupt();
+        }
     }
 }

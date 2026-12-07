@@ -240,8 +240,7 @@ public class HeatpumpHandler extends BaseThingHandler {
                 String cls = error.getClass().getName();
                 String msg = error.getMessage();
 
-                updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
-                        String.format("Error with: %s: %s", cls, msg));
+                updateStatus(ThingStatusDetail.COMMUNICATION_ERROR, String.format("Error with: %s: %s", cls, msg));
             }
         }
     }
@@ -275,7 +274,7 @@ public class HeatpumpHandler extends BaseThingHandler {
 
         ModbusEndpointThingHandler slaveEndpointThingHandler = getEndpointThingHandler();
         if (slaveEndpointThingHandler == null) {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.BRIDGE_OFFLINE);
+            updateStatus(ThingStatusDetail.BRIDGE_OFFLINE);
             return;
         }
 
@@ -288,7 +287,7 @@ public class HeatpumpHandler extends BaseThingHandler {
         }
 
         if (comms == null) {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.BRIDGE_OFFLINE);
+            updateStatus(ThingStatusDetail.BRIDGE_OFFLINE);
             logger.debug("CommunicationInterface of Heat Pump is null, Thing & Bridge are offline");
             return;
         }
@@ -421,13 +420,13 @@ public class HeatpumpHandler extends BaseThingHandler {
         updateState(channelUID(GROUP_HEAT_PUMP, CHANNEL_HEAT_PUMP_T_RETURN),
                 getScaled(block.heatpumpTReturn, CELSIUS, -2.0));
         updateState(channelUID(GROUP_HEAT_PUMP, CHANNEL_HEAT_PUMP_VOL_SINK),
-                getScaled(block.heatpumpVolSink, LITRE_PER_MINUTE, -2.0));
+                getScaled(block.heatpumpVolSink, CUBICMETRE_PER_HOUR, -3.0));
         updateState(channelUID(GROUP_HEAT_PUMP, CHANNEL_HEAT_PUMP_T_EQIN),
                 getScaled(block.heatpumpTEQin, CELSIUS, -2.0));
         updateState(channelUID(GROUP_HEAT_PUMP, CHANNEL_HEAT_PUMP_T_EQOUT),
                 getScaled(block.heatpumpTEQout, CELSIUS, -2.0));
         updateState(channelUID(GROUP_HEAT_PUMP, CHANNEL_HEAT_PUMP_VOL_SOURCE),
-                getScaled(block.heatpumpVolSource, LITRE_PER_MINUTE, -2.0));
+                getScaled(block.heatpumpVolSource, CUBICMETRE_PER_HOUR, -3.0));
         updateState(channelUID(GROUP_HEAT_PUMP, CHANNEL_HEAT_PUMP_COMPRESSOR_RATING),
                 getScaled(block.heatpumpCompressorRating, PERCENT, -2.0));
         updateState(channelUID(GROUP_HEAT_PUMP, CHANNEL_HEAT_PUMP_QP_HEATING),
@@ -483,8 +482,7 @@ public class HeatpumpHandler extends BaseThingHandler {
         }
         String msg = failure.getCause().getMessage();
         String cls = failure.getCause().getClass().getName();
-        updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
-                String.format("Error with read: %s: %s", cls, msg));
+        updateStatus(ThingStatusDetail.COMMUNICATION_ERROR, String.format("Error with read: %s: %s", cls, msg));
     }
 
     /**
@@ -497,8 +495,7 @@ public class HeatpumpHandler extends BaseThingHandler {
         }
         String msg = failure.getCause().getMessage();
         String cls = failure.getCause().getClass().getName();
-        updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
-                String.format("Error with write: %s: %s", cls, msg));
+        updateStatus(ThingStatusDetail.COMMUNICATION_ERROR, String.format("Error with write: %s: %s", cls, msg));
     }
 
     /**

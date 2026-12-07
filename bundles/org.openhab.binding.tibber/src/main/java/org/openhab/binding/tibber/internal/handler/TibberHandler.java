@@ -21,6 +21,7 @@ import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -40,10 +41,10 @@ import javax.measure.Unit;
 
 import org.eclipse.jdt.annotation.NonNullByDefault;
 import org.eclipse.jdt.annotation.Nullable;
+import org.eclipse.jetty.client.ContentResponse;
 import org.eclipse.jetty.client.HttpClient;
-import org.eclipse.jetty.client.api.ContentResponse;
-import org.eclipse.jetty.client.api.Request;
-import org.eclipse.jetty.client.util.StringContentProvider;
+import org.eclipse.jetty.client.Request;
+import org.eclipse.jetty.client.StringRequestContent;
 import org.eclipse.jetty.http.HttpHeader;
 import org.eclipse.jetty.http.HttpStatus;
 import org.openhab.binding.tibber.internal.Utils;
@@ -51,6 +52,10 @@ import org.openhab.binding.tibber.internal.action.TibberActions;
 import org.openhab.binding.tibber.internal.calculator.PriceCalculator;
 import org.openhab.binding.tibber.internal.config.TibberConfiguration;
 import org.openhab.binding.tibber.internal.exception.PriceCalculationException;
+import org.openhab.binding.tibber.internal.history.TibberHistory;
+import org.openhab.binding.tibber.internal.history.TibberHistoryAggregator;
+import org.openhab.binding.tibber.internal.history.TibberHistoryListener;
+import org.openhab.binding.tibber.internal.history.TibberHistorySeries;
 import org.openhab.binding.tibber.internal.websocket.TibberWebsocket;
 import org.openhab.core.i18n.TimeZoneProvider;
 import org.openhab.core.library.CoreItemFactory;
@@ -59,11 +64,13 @@ import org.openhab.core.library.types.QuantityType;
 import org.openhab.core.library.unit.CurrencyUnits;
 import org.openhab.core.scheduler.CronScheduler;
 import org.openhab.core.scheduler.ScheduledCompletableFuture;
+import org.openhab.core.storage.StorageService;
 import org.openhab.core.thing.Channel;
 import org.openhab.core.thing.ChannelUID;
 import org.openhab.core.thing.Thing;
 import org.openhab.core.thing.ThingStatus;
 import org.openhab.core.thing.ThingStatusDetail;
+import org.openhab.core.thing.ThingStatusInfo;
 import org.openhab.core.thing.binding.BaseThingHandler;
 import org.openhab.core.thing.binding.ThingHandlerService;
 import org.openhab.core.thing.binding.builder.ChannelBuilder;
@@ -91,9 +98,11 @@ import com.google.gson.JsonSyntaxException;
  * @author Stian Kjoglum - Initial contribution
  * @author Bernd Weymann - Use common HttpClient, rework of Nullable fields
  * @author Bernd Weymann - Rework initialization
+ * @author Bernd Weymann - Add history support
+ * @author Bernd Weymann - Add history channel group
  */
 @NonNullByDefault
-public class TibberHandler extends BaseThingHandler {
+public class TibberHandler extends BaseThingHandler implements TibberHistoryListener {
     private static final int REQUEST_TIMEOUT_SEC = 10;
     private final Logger logger = LoggerFactory.getLogger(TibberHandler.class);
     private final Random random = new Random();
@@ -102,17 +111,20 @@ public class TibberHandler extends BaseThingHandler {
     private final CronScheduler cron;
     private final Map<String, String> templates = new HashMap<>();
     private final TimeZoneProvider timeZoneProvider;
+    private final StorageService storageService;
 
     private final ConcurrentLinkedQueue<String> messageQueue = new ConcurrentLinkedQueue<>();
     private TibberConfiguration tibberConfig = new TibberConfiguration();
     private @Nullable ScheduledFuture<?> watchdog;
     private @Nullable ScheduledCompletableFuture<?> cronDaily;
+    private @Nullable ScheduledCompletableFuture<?> cronHistory;
     private @Nullable TibberWebsocket webSocket;
     private @Nullable Boolean realtimeEnabled;
     private @Nullable String currencyUnit;
     private Object calculatorLock = new Object();
     private int retryCounter = 0;
     private boolean isDisposed = true;
+    private @Nullable TibberHistory history;
 
     private TimeSeries priceCache = new TimeSeries(TimeSeries.Policy.REPLACE);
     private TimeSeries energyCache = new TimeSeries(TimeSeries.Policy.REPLACE);
@@ -123,12 +135,13 @@ public class TibberHandler extends BaseThingHandler {
     protected @Nullable PriceCalculator calculator;
 
     public TibberHandler(Thing thing, HttpClient httpClient, CronScheduler cron, BundleContext bundleContext,
-            TimeZoneProvider timeZoneProvider) {
+            TimeZoneProvider timeZoneProvider, StorageService storageService) {
         super(thing);
         this.httpClient = httpClient;
         this.cron = cron;
         this.bundleContext = bundleContext;
         this.timeZoneProvider = timeZoneProvider;
+        this.storageService = storageService;
     }
 
     @Override
@@ -160,6 +173,34 @@ public class TibberHandler extends BaseThingHandler {
                                 averageCache);
                         break;
                 }
+            } else if (CHANNEL_GROUP_HISTORY.equals(group)) {
+                TibberHistory localHistory = this.history;
+                if (localHistory != null) {
+                    switch (channelUID.getIdWithoutGroup()) {
+                        case CHANNEL_YEARLY_CONSUMPTION:
+                        case CHANNEL_YEARLY_COST:
+                        case CHANNEL_YEARLY_PRODUCTION:
+                            localHistory.updateHistory(TibberHistory.TimeWindow.ANNUAL, false);
+                            break;
+                        case CHANNEL_MONTHLY_CONSUMPTION:
+                        case CHANNEL_MONTHLY_COST:
+                        case CHANNEL_MONTHLY_PRODUCTION:
+                            localHistory.updateHistory(TibberHistory.TimeWindow.MONTHLY, false);
+                            break;
+                        case CHANNEL_WEEKLY_CONSUMPTION:
+                        case CHANNEL_WEEKLY_COST:
+                        case CHANNEL_WEEKLY_PRODUCTION:
+                            localHistory.updateHistory(TibberHistory.TimeWindow.WEEKLY, false);
+                            break;
+                        case CHANNEL_HISTORY_DAILY_CONSUMPTION:
+                        case CHANNEL_HISTORY_DAILY_COST:
+                        case CHANNEL_HISTORY_DAILY_PRODUCTION:
+                            localHistory.updateHistory(TibberHistory.TimeWindow.DAILY, false);
+                            break;
+                        default:
+                            logger.debug("Unhandled history channel: {}", channelUID.getIdWithoutGroup());
+                    }
+                }
             }
         }
     }
@@ -169,9 +210,11 @@ public class TibberHandler extends BaseThingHandler {
         isDisposed = false;
         tibberConfig = getConfigAs(TibberConfiguration.class);
         if (tibberConfig.homeid.isBlank() || tibberConfig.token.isBlank()) {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.CONFIGURATION_ERROR,
-                    "@text/status.configuration-error");
+            updateStatus(ThingStatusDetail.CONFIGURATION_ERROR, "@text/status.configuration-error");
         } else {
+            // Create TibberHistory here (not in constructor) to ensure StorageService OSGi injection is complete
+            history = new TibberHistory(storageService, tibberConfig.homeid, this);
+            history.dispose(false); // mark as active (default state is disposed=true)
             updateStatus(ThingStatus.UNKNOWN);
             scheduler.execute(this::doInitialize);
         }
@@ -187,6 +230,12 @@ public class TibberHandler extends BaseThingHandler {
         }
         this.cronDaily = null;
 
+        ScheduledCompletableFuture<?> cronHistory = this.cronHistory;
+        if (cronHistory != null) {
+            cronHistory.cancel(true);
+        }
+        this.cronHistory = null;
+
         ScheduledFuture<?> watchdog = this.watchdog;
         if (watchdog != null) {
             watchdog.cancel(true);
@@ -199,16 +248,23 @@ public class TibberHandler extends BaseThingHandler {
         }
         this.webSocket = null;
 
+        TibberHistory history = this.history;
+        if (history != null) {
+            history.dispose(true);
+        }
+        this.history = null;
+
         super.dispose();
     }
 
     public Request getRequest() {
         Request req = httpClient.POST(BASE_URL).timeout(REQUEST_TIMEOUT_SEC, TimeUnit.SECONDS);
-        req.header(HttpHeader.AUTHORIZATION, "Bearer " + tibberConfig.token);
-        req.header(HttpHeader.USER_AGENT, Utils.getUserAgent(this));
-
-        req.header(HttpHeader.CONTENT_TYPE, JSON_CONTENT_TYPE);
-        req.header("cache-control", "no-cache");
+        req.headers(h -> {
+            h.add(HttpHeader.AUTHORIZATION, "Bearer " + tibberConfig.token);
+            h.add(HttpHeader.USER_AGENT, Utils.getUserAgent(this));
+            h.add(HttpHeader.CONTENT_TYPE, JSON_CONTENT_TYPE);
+            h.add("cache-control", "no-cache");
+        });
         return req;
     }
 
@@ -221,7 +277,7 @@ public class TibberHandler extends BaseThingHandler {
         String body = String.format(QUERY_CONTAINER,
                 String.format(getTemplate(CURRENCY_QUERY_RESOURCE_PATH), tibberConfig.homeid));
         logger.trace("Query with body {}", body);
-        initializeRequest.content(new StringContentProvider(body, "utf-8"));
+        initializeRequest.body(new StringRequestContent(body));
         try {
             ContentResponse cr = initializeRequest.send();
             int responseStatus = cr.getStatus();
@@ -232,7 +288,7 @@ public class TibberHandler extends BaseThingHandler {
                 if (jsonResponse.has("errors")) {
                     // case: error
                     // if response is ok_200 and an error occurs homeid or token is wrong so raise configuration error
-                    updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.CONFIGURATION_ERROR,
+                    updateStatus(ThingStatusDetail.CONFIGURATION_ERROR,
                             "@text/status.initial-call-failed  [\"" + responseStatus + " - " + initialResponse + "\"]");
                 } else {
                     JsonObject initalJson = Utils.getJsonObject(jsonResponse, INITIAL_QUERY_JSON_PATH);
@@ -293,8 +349,7 @@ public class TibberHandler extends BaseThingHandler {
     }
 
     private void handleInitializeError(@Nullable String message, boolean retry) {
-        updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
-                "@text/status.initial-call-failed  [\"" + message + "\"]");
+        updateStatus(ThingStatusDetail.COMMUNICATION_ERROR, "@text/status.initial-call-failed  [\"" + message + "\"]");
         if (retry) {
             scheduler.schedule(this::doInitialize, 60, TimeUnit.SECONDS);
         }
@@ -357,7 +412,7 @@ public class TibberHandler extends BaseThingHandler {
         Request priceRequest = getRequest();
         String body = String.format(QUERY_CONTAINER,
                 String.format(getTemplate(PRICE_QUERY_RESOURCE_PATH), tibberConfig.homeid));
-        priceRequest.content(new StringContentProvider(body, "utf-8"));
+        priceRequest.body(new StringRequestContent(body));
         try {
             ContentResponse cr = priceRequest.send();
             int responseStatus = cr.getStatus();
@@ -443,25 +498,25 @@ public class TibberHandler extends BaseThingHandler {
                         }
                         updateStatus(ThingStatus.ONLINE);
                     } catch (JsonSyntaxException | DateTimeParseException e) {
-                        updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
+                        updateStatus(ThingStatusDetail.COMMUNICATION_ERROR,
                                 "@text/status.price-update-failed  [\"" + e.getMessage() + "\"]");
                     }
                 }
             } else if (jsonResponse.contains("error")) {
                 updatePriceInfoRetry();
-                updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
+                updateStatus(ThingStatusDetail.COMMUNICATION_ERROR,
                         "@text/status.price-update-failed  [\"" + responseStatus + "\"]");
             } else {
                 updatePriceInfoRetry();
-                updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
+                updateStatus(ThingStatusDetail.COMMUNICATION_ERROR,
                         "@text/status.price-update-failed  [\"" + jsonResponse + "\"]");
             }
         } catch (TimeoutException | ExecutionException e) {
             updatePriceInfoRetry();
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
+            updateStatus(ThingStatusDetail.COMMUNICATION_ERROR,
                     "@text/status.price-update-failed  [\"" + e.getMessage() + "\"]");
         } catch (InterruptedException e1) {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
+            updateStatus(ThingStatusDetail.COMMUNICATION_ERROR,
                     "@text/status.price-update-failed  [\"" + e1.getMessage() + "\"]");
             Thread.currentThread().interrupt();
         }
@@ -498,7 +553,7 @@ public class TibberHandler extends BaseThingHandler {
             Request realtimeRequest = getRequest();
             String body = String.format(QUERY_CONTAINER,
                     String.format(getTemplate(REALTIME_QUERY_RESOURCE_PATH), tibberConfig.homeid));
-            realtimeRequest.content(new StringContentProvider(body, "utf-8"));
+            realtimeRequest.body(new StringRequestContent(body));
 
             try {
                 ContentResponse cr = realtimeRequest.send();
@@ -694,8 +749,278 @@ public class TibberHandler extends BaseThingHandler {
     }
 
     /**
-     * Tibber Actions
+     * {@link TibberHistoryListener} implementation.
+     * Called by {@link TibberHistory} when a time window has been fetched.
+     * When {@code series} is null the fetch is still in progress (status update only).
+     * When {@code series} is non-null the result is sent to all three history channels of the window,
+     * followed by a bottom-up aggregation pass to fill the current (incomplete) period gap.
      */
+    @Override
+    public void historyUpdated(TibberHistory.HistoryRequest request, @Nullable TibberHistorySeries series) {
+        TibberHistory.TimeWindow window = request.window();
+        if (series == null) {
+            // Fetch started — update status to show which window is loading
+            String description = "@text/status.history-update [\"" + window.name() + "\"]";
+            ThingStatusInfo statusInfo = thing.getStatusInfo();
+            ThingStatus status = statusInfo.getStatus();
+            if (status == ThingStatus.ONLINE || status == ThingStatus.OFFLINE || status == ThingStatus.UNKNOWN) {
+                ThingStatusDetail detail = statusInfo.getStatusDetail();
+                if (detail == ThingStatusDetail.NONE) {
+                    updateStatus(status, description);
+                } else {
+                    updateStatus(detail, description);
+                }
+            }
+            return;
+        }
+
+        Instant start = Instant.MIN;
+        if (!request.fullUpdate()) {
+            start = Instant.now().minus(window.daysInWindow(), ChronoUnit.DAYS);
+        }
+
+        TibberHistory localHistory = this.history;
+        if (localHistory == null) {
+            logger.warn("historyUpdated called but history is null (disposed?)");
+            return;
+        }
+
+        sendHistorySeries(localHistory, window, start);
+
+        // After sending raw data: fill current-period gap bottom-up (non-blocking)
+        scheduler.execute(() -> enrichCurrentPeriods(localHistory));
+
+        // Restore status (clear the "loading" message)
+        ThingStatusInfo statusInfo = thing.getStatusInfo();
+        ThingStatus status = statusInfo.getStatus();
+        if (status == ThingStatus.ONLINE || status == ThingStatus.OFFLINE || status == ThingStatus.UNKNOWN) {
+            updateStatus(status, statusInfo.getStatusDetail());
+        }
+        logger.info("History update for {} completed", window.name());
+    }
+
+    /**
+     * Sends the three history channels (consumption, cost, production) for the given window
+     * from the persistent store, filtered to entries at or after {@code start}.
+     */
+    private void sendHistorySeries(TibberHistory history, TibberHistory.TimeWindow window, Instant start) {
+        TibberHistorySeries stored = history.getStoredSeries(window);
+
+        TimeSeries consumptionSeries = stored.getTimeSeries(start, TibberHistorySeries.PURPOSE_CONSUMPTION);
+        logger.debug("History {} consumption series size: {}", window, consumptionSeries.size());
+        if (consumptionSeries.size() > 0) {
+            sendTimeSeries(
+                    new ChannelUID(thing.getUID(), CHANNEL_GROUP_HISTORY, window.channelPrefix() + "-consumption"),
+                    consumptionSeries);
+        }
+
+        TimeSeries costSeries = stored.getTimeSeries(start, TibberHistorySeries.PURPOSE_COST);
+        logger.debug("History {} cost series size: {}", window, costSeries.size());
+        if (costSeries.size() > 0) {
+            sendTimeSeries(new ChannelUID(thing.getUID(), CHANNEL_GROUP_HISTORY, window.channelPrefix() + "-cost"),
+                    costSeries);
+        }
+
+        TimeSeries productionSeries = stored.getTimeSeries(start, TibberHistorySeries.PURPOSE_PRODUCTION);
+        logger.debug("History {} production series size: {}", window, productionSeries.size());
+        if (productionSeries.size() > 0) {
+            sendTimeSeries(
+                    new ChannelUID(thing.getUID(), CHANNEL_GROUP_HISTORY, window.channelPrefix() + "-production"),
+                    productionSeries);
+        }
+    }
+
+    /**
+     * Performs a bottom-up aggregation pass to inject synthetic "current period" entries
+     * into each coarser resolution that would otherwise have a gap for the running period:
+     * <ol>
+     * <li>DAILY → WEEKLY (current ISO week so far)</li>
+     * <li>WEEKLY → MONTHLY (current month so far)</li>
+     * <li>MONTHLY → ANNUAL (current year so far)</li>
+     * </ol>
+     * Synthetic entries are transient — they are never written to the persistent store.
+     */
+    private void enrichCurrentPeriods(TibberHistory localHistory) {
+        if (isDisposed) {
+            return;
+        }
+        TibberHistoryAggregator agg = new TibberHistoryAggregator(timeZoneProvider.getTimeZone());
+
+        enrichAndSend(agg, localHistory, TibberHistory.TimeWindow.DAILY, TibberHistory.TimeWindow.WEEKLY);
+        enrichAndSend(agg, localHistory, TibberHistory.TimeWindow.WEEKLY, TibberHistory.TimeWindow.MONTHLY);
+        enrichAndSend(agg, localHistory, TibberHistory.TimeWindow.MONTHLY, TibberHistory.TimeWindow.ANNUAL);
+    }
+
+    /**
+     * Loads the stored series for both windows, fills the current-period gap via the aggregator,
+     * and sends the enriched coarser series to the three history channels.
+     *
+     * @param agg the aggregator instance
+     * @param history the history store
+     * @param finer source resolution
+     * @param coarser target resolution (the one with the gap)
+     */
+    private void enrichAndSend(TibberHistoryAggregator agg, TibberHistory history, TibberHistory.TimeWindow finer,
+            TibberHistory.TimeWindow coarser) {
+        TibberHistorySeries finerSeries = history.getStoredSeries(finer);
+        TibberHistorySeries coarserSeries = history.getStoredSeries(coarser);
+
+        TibberHistorySeries enriched = agg.fillCurrentPeriod(finer, coarser, finerSeries, coarserSeries);
+
+        if (enriched.equals(coarserSeries)) {
+            // No enrichment happened (identity return) — nothing to send
+            return;
+        }
+
+        // Send full enriched series (REPLACE policy ensures channels are up to date)
+        sendEnrichedSeries(enriched, coarser);
+    }
+
+    /**
+     * Sends all three history channels for the given window from an enriched (in-memory) series.
+     * Unlike {@link #sendHistorySeries}, this uses the provided series directly rather than
+     * reading from the persistent store, so that synthetic aggregation entries are included.
+     */
+    private void sendEnrichedSeries(TibberHistorySeries enriched, TibberHistory.TimeWindow window) {
+        TimeSeries consumptionSeries = enriched.getTimeSeries(Instant.MIN, TibberHistorySeries.PURPOSE_CONSUMPTION);
+        if (consumptionSeries.size() > 0) {
+            sendTimeSeries(
+                    new ChannelUID(thing.getUID(), CHANNEL_GROUP_HISTORY, window.channelPrefix() + "-consumption"),
+                    consumptionSeries);
+        }
+        TimeSeries costSeries = enriched.getTimeSeries(Instant.MIN, TibberHistorySeries.PURPOSE_COST);
+        if (costSeries.size() > 0) {
+            sendTimeSeries(new ChannelUID(thing.getUID(), CHANNEL_GROUP_HISTORY, window.channelPrefix() + "-cost"),
+                    costSeries);
+        }
+        TimeSeries productionSeries = enriched.getTimeSeries(Instant.MIN, TibberHistorySeries.PURPOSE_PRODUCTION);
+        if (productionSeries.size() > 0) {
+            sendTimeSeries(
+                    new ChannelUID(thing.getUID(), CHANNEL_GROUP_HISTORY, window.channelPrefix() + "-production"),
+                    productionSeries);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // History: channel linking lifecycle
+    // -------------------------------------------------------------------------
+
+    @Override
+    public void channelLinked(ChannelUID channelUID) {
+        super.channelLinked(channelUID);
+        if (CHANNEL_GROUP_HISTORY.equals(channelUID.getGroupId())) {
+            logger.debug("History channel linked: {} — triggering initial fetch and starting cron", channelUID);
+            // On first link: full paginated fetch to load complete history.
+            // On subsequent links (store already populated): partial fetch is sufficient.
+            scheduler.execute(this::initialHistoryLoad);
+            startHistoryCron();
+        }
+    }
+
+    @Override
+    public void channelUnlinked(ChannelUID channelUID) {
+        super.channelUnlinked(channelUID);
+        if (CHANNEL_GROUP_HISTORY.equals(channelUID.getGroupId()) && !historyChannelsLinked()) {
+            logger.debug("Last history channel unlinked — stopping history cron");
+            stopHistoryCron();
+        }
+    }
+
+    /**
+     * Returns true when at least one channel in the history group is linked to an item.
+     */
+    private boolean historyChannelsLinked() {
+        return getThing().getChannels().stream().map(Channel::getUID)
+                .filter(uid -> CHANNEL_GROUP_HISTORY.equals(uid.getGroupId())).anyMatch(this::isLinked);
+    }
+
+    /**
+     * Starts the daily cron job for history updates if not already running.
+     * Only schedules if at least one history channel is linked.
+     */
+    private void startHistoryCron() {
+        if (this.cronHistory != null || !historyChannelsLinked()) {
+            return;
+        }
+        // Run daily at 01:00 (offset from spot-price cron to spread API load)
+        cronHistory = cron.schedule(this::updateHistoryChannels, "30 0 1 ? * * *");
+        logger.debug("History cron scheduled");
+    }
+
+    /**
+     * Stops and clears the history cron job.
+     */
+    private void stopHistoryCron() {
+        ScheduledCompletableFuture<?> cronHistory = this.cronHistory;
+        if (cronHistory != null) {
+            cronHistory.cancel(true);
+        }
+        this.cronHistory = null;
+        logger.debug("History cron stopped");
+    }
+
+    /**
+     * Called once when the first history channel is linked.
+     * Issues a full update (paginated) for windows whose persistent store is still empty,
+     * so the complete available history is fetched. Windows that already have stored data
+     * get a partial update (most recent page only) instead.
+     */
+    private void initialHistoryLoad() {
+        if (isDisposed || !historyChannelsLinked()) {
+            return;
+        }
+        TibberHistory localHistory = this.history;
+        if (localHistory == null) {
+            logger.debug("initialHistoryLoad: history not yet initialised");
+            return;
+        }
+        for (TibberHistory.TimeWindow window : TibberHistory.TimeWindow.values()) {
+            boolean hasStoredData = !localHistory.getStoredSeries(window).isEmpty();
+            boolean fullUpdate = !hasStoredData;
+            logger.debug("initialHistoryLoad: {} → {}", window, fullUpdate ? "fullUpdate" : "partialUpdate");
+            localHistory.updateHistory(window, fullUpdate);
+        }
+    }
+
+    /**
+     * Enqueues a partial update for all four time windows.
+     * Called by the daily cron job.
+     */
+    private void updateHistoryChannels() {
+        if (isDisposed || !historyChannelsLinked()) {
+            return;
+        }
+        TibberHistory localHistory = this.history;
+        if (localHistory == null) {
+            logger.debug("updateHistoryChannels: history not yet initialised");
+            return;
+        }
+        logger.debug("Scheduling partial history update for all windows");
+        for (TibberHistory.TimeWindow window : TibberHistory.TimeWindow.values()) {
+            localHistory.updateHistory(window, false);
+        }
+    }
+
+    /**
+     * Explicitly fetches (full update) a single time window.
+     * Called by the {@code fetchHistory} ThingAction.
+     *
+     * @param window the time window to fetch
+     */
+    public void fetchHistory(TibberHistory.TimeWindow window) {
+        TibberHistory localHistory = this.history;
+        if (localHistory == null) {
+            logger.warn("fetchHistory called but history is not initialised (Thing OFFLINE?)");
+            return;
+        }
+        logger.info("ThingAction fetchHistory triggered for window {}", window);
+        localHistory.updateHistory(window, true);
+    }
+
+    // -------------------------------------------------------------------------
+    // Tibber Actions
+    // -------------------------------------------------------------------------
+
     @Override
     public Collection<Class<? extends ThingHandlerService>> getServices() {
         return Set.of(TibberActions.class);

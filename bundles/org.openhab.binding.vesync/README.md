@@ -42,8 +42,6 @@ Once the bridge is configured auto discovery will discover supported devices fro
 | password                         | String | The password as used in the VeSync mobile application     |                    |
 | airPurifierPollInterval          | Number | The poll interval (seconds) for air filters / humidifiers | 60                 |
 | outletPollInterval               | Number | The poll interval (seconds) for outlets                   | 60                 |
-| backgroundDeviceDiscovery        | Switch | Should the system scan periodically for new devices       | ON                 |
-| refreshBackgroundDeviceDiscovery | Number | Frequency (seconds) of scans for new new devices          | 120                |
 
 - Note Air PM Levels don't usually change quickly - 60s seems reasonable if openHAB is controlling it and your don't want near instant feedback of physical interactions with the devices.
 
@@ -456,4 +454,4 @@ Frame {
 The binding code is based on a lot of work done by other developers:
 
 - Contributors of (<https://github.com/webdjoe/pyvesync>) - Python interface for VeSync
-- Rene Scherer, Holger Eisold - (<https://www.openhab.org/addons/bindings/surepetcare>) Sure Petcare Binding for openHAB as a reference point for the starting blocks of this code
+- Rene Scherer, Holger Eisold - [Sure Petcare binding](/addons/bindings/surepetcare/) for openHAB as a reference point for the starting blocks of this code

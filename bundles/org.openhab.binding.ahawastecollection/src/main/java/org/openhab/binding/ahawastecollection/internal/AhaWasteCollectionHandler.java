@@ -14,7 +14,6 @@ package org.openhab.binding.ahawastecollection.internal;
 
 import java.io.IOException;
 import java.time.Duration;
-import java.util.Collections;
 import java.util.Date;
 import java.util.Map;
 import java.util.concurrent.ScheduledExecutorService;
@@ -81,8 +80,8 @@ public class AhaWasteCollectionHandler extends BaseThingHandler {
             this.updateStatus(ThingStatus.ONLINE);
             return collectionDates;
         } catch (final IOException e) {
-            this.updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR, e.getMessage());
-            return Collections.emptyMap();
+            this.updateStatus(ThingStatusDetail.COMMUNICATION_ERROR, e.getMessage());
+            return Map.of();
         }
     }
 
@@ -106,8 +105,7 @@ public class AhaWasteCollectionHandler extends BaseThingHandler {
         final String collectionPlace = config.collectionPlace;
 
         if (commune.isBlank() || street.isBlank() || houseNumber.isBlank() || collectionPlace.isBlank()) {
-            this.updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.CONFIGURATION_ERROR,
-                    "Parameters are mandatory and must be configured");
+            this.updateStatus(ThingStatusDetail.CONFIGURATION_ERROR, "Parameters are mandatory and must be configured");
             return;
         }
 

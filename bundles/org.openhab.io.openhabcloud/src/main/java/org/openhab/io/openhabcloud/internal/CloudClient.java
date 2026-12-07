@@ -20,6 +20,8 @@ import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
@@ -33,23 +35,24 @@ import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
 import org.eclipse.jdt.annotation.Nullable;
+import org.eclipse.jetty.client.BytesRequestContent;
 import org.eclipse.jetty.client.HttpClient;
-import org.eclipse.jetty.client.HttpConversation;
-import org.eclipse.jetty.client.HttpRequest;
-import org.eclipse.jetty.client.HttpResponse;
 import org.eclipse.jetty.client.HttpResponseException;
 import org.eclipse.jetty.client.ProtocolHandler;
-import org.eclipse.jetty.client.ResponseNotifier;
-import org.eclipse.jetty.client.api.Request;
-import org.eclipse.jetty.client.api.Response;
-import org.eclipse.jetty.client.api.Result;
-import org.eclipse.jetty.client.util.BytesContentProvider;
+import org.eclipse.jetty.client.Request;
+import org.eclipse.jetty.client.Response;
+import org.eclipse.jetty.client.Result;
+import org.eclipse.jetty.client.transport.HttpConversation;
+import org.eclipse.jetty.client.transport.HttpRequest;
+import org.eclipse.jetty.client.transport.HttpResponse;
+import org.eclipse.jetty.client.transport.ResponseListeners;
 import org.eclipse.jetty.http.HttpField;
 import org.eclipse.jetty.http.HttpFields;
 import org.eclipse.jetty.http.HttpHeader;
@@ -63,13 +66,13 @@ import org.eclipse.jetty.io.RetainableByteBuffer;
 import org.eclipse.jetty.util.BufferUtil;
 import org.eclipse.jetty.util.Callback;
 import org.eclipse.jetty.util.URIUtil;
-import org.eclipse.jetty.util.thread.Locker;
+import org.eclipse.jetty.util.thread.AutoLock;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
-import org.openhab.core.OpenHAB;
 import org.openhab.core.common.ThreadPoolManager;
 import org.openhab.core.events.AbstractEvent;
+import org.openhab.core.io.rest.Webhook;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -130,6 +133,11 @@ public class CloudClient {
     private final String secret;
 
     /*
+     * This variable holds the openHAB version reported to the openHAB Cloud
+     */
+    private final String openhabVersion;
+
+    /*
      * This variable holds local openHAB's base URL for connecting to the local openHAB instance
      */
     private final String localBaseUrl;
@@ -157,6 +165,20 @@ public class CloudClient {
      * This variable indicates if connection to the openHAB Cloud is currently in an established state
      */
     private boolean isConnected;
+
+    /*
+     * Webhook emit operations queued while disconnected; drained on next onConnect()
+     * or failed in shutdown().
+     */
+    private record PendingWebhookEmit(CompletableFuture<?> future, Runnable emit) {
+    }
+
+    private final ConcurrentLinkedDeque<PendingWebhookEmit> pendingWebhookEmits = new ConcurrentLinkedDeque<>();
+
+    /*
+     * Max time a queued webhook operation will wait for the cloud to (re)connect before failing.
+     */
+    private static final int WEBHOOK_QUEUE_WAIT_SECONDS = 60;
 
     /*
      * This variable holds instance of Socket.IO client class which provides communication
@@ -198,13 +220,15 @@ public class CloudClient {
      *
      * @param uuid openHAB's UUID to connect to the openHAB Cloud
      * @param secret openHAB's Secret to connect to the openHAB Cloud
+     * @param openhabVersion openHAB version reported to the openHAB Cloud
      * @param remoteAccessEnabled Allow the openHAB Cloud to be used as a remote proxy
      * @param exposedItems Items that are made available to apps connected to the openHAB Cloud
      */
-    public CloudClient(HttpClient httpClient, String uuid, String secret, String baseURL, String localBaseUrl,
-            boolean remoteAccessEnabled, Set<String> exposedItems) {
+    public CloudClient(HttpClient httpClient, String uuid, String secret, String openhabVersion, String baseURL,
+            String localBaseUrl, boolean remoteAccessEnabled, Set<String> exposedItems) {
         this.uuid = uuid;
         this.secret = secret;
+        this.openhabVersion = openhabVersion;
         this.baseURL = baseURL;
         this.localBaseUrl = localBaseUrl;
         this.remoteAccessEnabled = remoteAccessEnabled;
@@ -269,7 +293,7 @@ public class CloudClient {
                             Map<String, List<String>> headers = (Map<String, List<String>>) args[0];
                             headers.put("uuid", List.of(uuid));
                             headers.put("secret", List.of(secret));
-                            headers.put("openhabversion", List.of(OpenHAB.getVersion()));
+                            headers.put("openhabversion", List.of(openhabVersion));
                             headers.put("clientversion", List.of(CloudService.clientVersion));
                             headers.put("remoteaccess", List.of(((Boolean) remoteAccessEnabled).toString()));
                         }
@@ -408,6 +432,35 @@ public class CloudClient {
                 this.localBaseUrl);
         reconnectBackoff.reset();
         isConnected = true;
+        drainPendingWebhookEmits();
+    }
+
+    private void drainPendingWebhookEmits() {
+        if (pendingWebhookEmits.isEmpty()) {
+            return;
+        }
+        logger.debug("Draining {} queued webhook operation(s) after cloud connect", pendingWebhookEmits.size());
+        PendingWebhookEmit pending;
+        while ((pending = pendingWebhookEmits.poll()) != null) {
+            try {
+                pending.emit().run();
+            } catch (RuntimeException e) {
+                logger.debug("Queued webhook emit threw: {}", e.getMessage(), e);
+            }
+        }
+    }
+
+    private void failPendingWebhookEmits(String reason) {
+        if (pendingWebhookEmits.isEmpty()) {
+            return;
+        }
+        logger.debug("Failing {} queued webhook operation(s): {}", pendingWebhookEmits.size(), reason);
+        PendingWebhookEmit pending;
+        while ((pending = pendingWebhookEmits.poll()) != null) {
+            if (!pending.future().isDone()) {
+                pending.future().completeExceptionally(new IOException(reason));
+            }
+        }
     }
 
     /**
@@ -532,11 +585,8 @@ public class CloudClient {
             logger.debug("Request method is {}", requestMethod);
             Request request = jettyClient.newRequest(requestUri);
             setRequestHeaders(request, requestHeadersJson);
-            String proto = protocol;
-            if (data.has("protocol")) {
-                proto = data.getString("protocol");
-            }
-            request.header("X-Forwarded-Proto", proto);
+            final String proto = data.has("protocol") ? data.getString("protocol") : protocol;
+            request.headers(headers -> headers.put("X-Forwarded-Proto", proto));
             HttpMethod method = HttpMethod.fromString(requestMethod);
             if (method == null) {
                 logger.debug("Unsupported request method {}", requestMethod);
@@ -544,7 +594,7 @@ public class CloudClient {
             }
             request.method(method);
             if (!requestBody.isEmpty()) {
-                request.content(new BytesContentProvider(requestBody.getBytes()));
+                request.body(new BytesRequestContent(requestBody.getBytes(StandardCharsets.UTF_8)));
             }
 
             request.onResponseHeaders(response -> {
@@ -631,7 +681,7 @@ public class CloudClient {
                 headerValue = requestHeadersJson.getString(headerName);
                 logger.debug("Jetty set header {} = {}", headerName, headerValue);
                 if (!"Content-Length".equalsIgnoreCase(headerName)) {
-                    request.header(headerName, headerValue);
+                    request.headers(headers -> headers.put(headerName, headerValue));
                 }
             } catch (JSONException e) {
                 logger.warn("Error processing request headers: {}", e.getMessage());
@@ -878,11 +928,22 @@ public class CloudClient {
      * Register a webhook with the openHAB Cloud for the given local path.
      *
      * @param localPath the local path to forward webhook requests to
-     * @param future the future to complete with the webhook URL or an error
+     * @param future the future to complete with the {@link Webhook} or an error
      */
-    public void registerWebhook(String localPath, CompletableFuture<String> future) {
-        emitWebhookEvent("webhook:register", localPath, future, response -> response.getString("webhookUrl"),
+    protected void registerWebhook(String localPath, CompletableFuture<Webhook> future) {
+        emitWebhookEvent("webhook:register", localPath, future, CloudClient::toWebhook,
                 "Webhook registration timed out");
+    }
+
+    private static Webhook toWebhook(JSONObject response) {
+        try {
+            URL url = new URL(response.getString("webhookUrl"));
+            Instant expiresAt = response.has("expiresAt") ? Instant.parse(response.getString("expiresAt"))
+                    : Instant.now().plus(Duration.ofDays(30));
+            return new Webhook(url, expiresAt);
+        } catch (MalformedURLException e) {
+            throw new IllegalArgumentException("Invalid webhook URL from openHAB Cloud", e);
+        }
     }
 
     /**
@@ -897,13 +958,28 @@ public class CloudClient {
 
     private <T> void emitWebhookEvent(String eventName, String localPath, CompletableFuture<T> future,
             Function<JSONObject, T> successHandler, String timeoutMessage) {
-        if (!isConnected()) {
-            future.completeExceptionally(new IOException("Not connected to openHAB Cloud"));
+        Runnable emit = () -> doEmitWebhookEvent(eventName, localPath, future, successHandler, timeoutMessage);
+        if (isConnected()) {
+            emit.run();
             return;
         }
+        // Cloud connection is bouncing (e.g. during CloudService.modified()); queue and let onConnect drain.
+        logger.debug("Queueing {} for localPath {} until cloud is connected", eventName, localPath);
+        PendingWebhookEmit pending = new PendingWebhookEmit(future, emit);
+        pendingWebhookEmits.add(pending);
+        scheduler.schedule(() -> {
+            if (pendingWebhookEmits.remove(pending) && !future.isDone()) {
+                future.completeExceptionally(new IOException("Timed out waiting for cloud connection"));
+            }
+        }, WEBHOOK_QUEUE_WAIT_SECONDS, TimeUnit.SECONDS);
+    }
+
+    private <T> void doEmitWebhookEvent(String eventName, String localPath, CompletableFuture<T> future,
+            Function<JSONObject, T> successHandler, String timeoutMessage) {
         try {
             JSONObject data = new JSONObject();
             data.put("localPath", localPath);
+            logger.debug("Emitting {} for localPath {}", eventName, localPath);
             socket.emit(eventName, data, (io.socket.client.Ack) args -> {
                 try {
                     if (args == null || args.length == 0 || !(args[0] instanceof JSONObject)) {
@@ -911,12 +987,16 @@ public class CloudClient {
                         return;
                     }
                     JSONObject response = (JSONObject) args[0];
-                    if (response.optBoolean("success")) {
+                    boolean success = response.optBoolean("success");
+                    logger.debug("{} for {} success={}{}", eventName, localPath, success,
+                            response.has("expiresAt") ? " expiresAt=" + response.optString("expiresAt") : "");
+                    if (success) {
                         future.complete(successHandler.apply(response));
                     } else {
                         future.completeExceptionally(new IOException(response.optString("error", "Unknown error")));
                     }
-                } catch (JSONException | ClassCastException e) {
+                } catch (RuntimeException e) {
+                    logger.debug("Failed to parse {} response for {}", eventName, localPath, e);
                     future.completeExceptionally(new IOException("Invalid response from cloud", e));
                 }
             });
@@ -943,6 +1023,7 @@ public class CloudClient {
     public void shutdown() {
         logger.info("Shutting down openHAB Cloud service connection");
         reconnectFuture.get().ifPresent(future -> future.cancel(true));
+        failPendingWebhookEmits("Cloud connector shut down");
         socket.disconnect();
     }
 
@@ -1037,7 +1118,7 @@ public class CloudClient {
 
         @Override
         public Response.Listener getResponseListener() {
-            return new Response.Listener.Adapter() {
+            return new Response.Listener() {
                 @Override
                 public void onComplete(Result result) {
                     HttpResponse response = (HttpResponse) result.getResponse();
@@ -1051,9 +1132,10 @@ public class CloudClient {
                         try {
                             HttpConversation conversation = request.getConversation();
                             EndPoint endPoint = (EndPoint) conversation.getAttribute(EndPoint.class.getName());
-                            if (endPoint == null)
+                            if (endPoint == null) {
                                 throw new HttpResponseException("Upgrade without " + EndPoint.class.getSimpleName(),
                                         response);
+                            }
                             OpenHABWebSocketConnection ohWebSocketConnection = new OpenHABWebSocketConnection(requestId,
                                     endPoint, response, ioSocketSupplier, client);
                             websocketConnections.put(request, ohWebSocketConnection);
@@ -1074,11 +1156,9 @@ public class CloudClient {
         private void forwardFailureComplete(HttpRequest request, Throwable requestFailure, Response response,
                 Throwable responseFailure) {
             HttpConversation conversation = request.getConversation();
+            ResponseListeners responseListeners = new ResponseListeners(conversation.getResponseListeners());
             conversation.updateResponseListeners(null);
-            List<Response.ResponseListener> responseListeners = conversation.getResponseListeners();
-            ResponseNotifier notifier = new ResponseNotifier();
-            notifier.forwardFailure(responseListeners, response, responseFailure);
-            notifier.notifyComplete(responseListeners, new Result(request, requestFailure, response, responseFailure));
+            responseListeners.emitFailureComplete(new Result(request, requestFailure, response, responseFailure));
         }
     }
 
@@ -1094,7 +1174,7 @@ public class CloudClient {
         private final EndPoint endPoint;
         private final HttpResponse upgradeResponse;
         private final Supplier<Socket> socketIOSupplier;
-        private final Locker lock;
+        private final AutoLock lock;
         private final ByteBufferPool byteBufferPool;
         private final AtomicBoolean isFilling = new AtomicBoolean(false);
         private final AtomicBoolean writing = new AtomicBoolean(false);
@@ -1109,7 +1189,7 @@ public class CloudClient {
             this.upgradeResponse = upgradeResponse;
             this.socketIOSupplier = socketIOSupplier;
             this.byteBufferPool = client.getByteBufferPool();
-            this.lock = new Locker();
+            this.lock = new AutoLock();
             setInputBufferSize(4 * 1024); // Default jetty WebSocket network transport read size
             emitUpgradeHeaders();
         }
@@ -1178,9 +1258,9 @@ public class CloudClient {
                         return;
                     }
                     assert (networkBuffer != null);
-                    int read = endPoint.fill(networkBuffer.getBuffer());
+                    int read = endPoint.fill(networkBuffer.getByteBuffer());
                     if (read == 0) {
-                        emitDataToConnector(networkBuffer.getBuffer(), totalRead);
+                        emitDataToConnector(networkBuffer.getByteBuffer(), totalRead);
                         releaseNetworkBuffer();
                         isFilling.set(false);
                         fillInterested();
@@ -1189,8 +1269,8 @@ public class CloudClient {
                         if (networkBuffer.hasRemaining()) {
                             totalRead += read;
                         } else {
-                            emitDataToConnector(networkBuffer.getBuffer(), networkBuffer.getBuffer().limit());
-                            networkBuffer.getBuffer().clear();
+                            emitDataToConnector(networkBuffer.getByteBuffer(), networkBuffer.getByteBuffer().limit());
+                            networkBuffer.getByteBuffer().clear();
                             totalRead = 0;
                         }
                     } else {
@@ -1224,13 +1304,13 @@ public class CloudClient {
         }
 
         @Override
-        public boolean onIdleExpired() {
+        public boolean onIdleExpired(TimeoutException timeoutException) {
             // no idle timeout for websocket
             return false;
         }
 
         @Override
-        protected boolean onReadTimeout(Throwable timeout) {
+        protected boolean onReadTimeout(TimeoutException timeoutException) {
             // no read timeout for websocket
             return false;
         }
@@ -1281,15 +1361,17 @@ public class CloudClient {
 
         private void acquireNetworkBuffer() {
             try (var l = lock.lock()) {
-                if (networkBuffer == null)
-                    networkBuffer = new RetainableByteBuffer(byteBufferPool, getInputBufferSize());
+                if (networkBuffer == null) {
+                    networkBuffer = byteBufferPool.acquire(getInputBufferSize(), true);
+                }
             }
         }
 
         private void releaseNetworkBuffer() {
             try (var l = lock.lock()) {
-                if (networkBuffer == null)
+                if (networkBuffer == null) {
                     throw new IllegalStateException();
+                }
                 networkBuffer.release();
                 networkBuffer = null;
             }

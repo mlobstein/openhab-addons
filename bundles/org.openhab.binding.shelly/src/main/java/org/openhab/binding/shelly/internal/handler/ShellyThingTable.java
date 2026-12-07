@@ -12,6 +12,8 @@
  */
 package org.openhab.binding.shelly.internal.handler;
 
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -59,11 +61,68 @@ public class ShellyThingTable {
             values = List.copyOf(table.values());
         }
         for (ShellyThingInterface thingInterface : values) {
-            if (thingInterface.checkRepresentation(key)) {
+            if (thingInterface.isIdentifiedBy(key)) {
                 return thingInterface;
             }
         }
         return null;
+    }
+
+    /**
+     * Find the Thing of a device that announced itself via mDNS by its service name, which equals the device's
+     * hostname and the realm of the Thing.
+     * <p>
+     * A Thing defined in a .things file learns its service name only on its first initialization, and a sleeping
+     * device can be initialized only while it is awake. Such a Thing is found by its configured IP address instead.
+     * A Thing that knows its device is never matched by IP address, as that address may have belonged to another
+     * device before.
+     */
+    public @Nullable ShellyThingInterface findAnnouncedThing(String serviceName, String ipAddress) {
+        ShellyThingInterface thing = findThing(serviceName);
+        if (thing != null) {
+            return thing;
+        }
+        List<ShellyThingInterface> values;
+        synchronized (this) {
+            values = List.copyOf(table.values());
+        }
+        for (ShellyThingInterface thingInterface : values) {
+            if (thingInterface.getApiConfig().getRealm().isEmpty() && thingInterface.isIdentifiedBy(ipAddress)) {
+                return thingInterface;
+            }
+        }
+        return null;
+    }
+
+    public ShellyThingInterface getThing(InetAddress deviceIp) {
+        return getThing(deviceIp.getHostAddress());
+    }
+
+    /**
+     * Look up a thing by socket address, preferring an exact IP:port match before falling back to IP-only.
+     * This is required for range extender mode where multiple devices share the same IP but differ by port.
+     */
+    public ShellyThingInterface getThing(InetSocketAddress socketAddr) {
+        ShellyThingInterface t = findThing(socketAddr);
+        if (t == null) {
+            throw new IllegalArgumentException("Unknown thing for address '" + socketAddr + "'");
+        }
+        return t;
+    }
+
+    public @Nullable ShellyThingInterface findThing(InetSocketAddress socketAddr) {
+        InetAddress addr = socketAddr.getAddress();
+        if (addr == null) {
+            return null;
+        }
+        int port = socketAddr.getPort();
+        if (port > 0) {
+            ShellyThingInterface result = findThing(addr.getHostAddress() + ":" + port);
+            if (result != null) {
+                return result;
+            }
+        }
+        return findThing(addr.getHostAddress());
     }
 
     public ShellyThingInterface getThing(String key) {

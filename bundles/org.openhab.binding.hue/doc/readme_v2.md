@@ -66,9 +66,10 @@ The configuration of all things (as described above) is the same regardless of w
 
 Bridge Things support the following channels:
 
-| Channel ID                                      | Item Type          | Description                                 |
-|-------------------------------------------------|--------------------|---------------------------------------------|
-| automation#11111111-2222-3333-4444-555555555555 | Switch             | Enable / disable the respective automation. |
+| Channel ID                                      | Item Type          | Description                                                      |
+|-------------------------------------------------|--------------------|------------------------------------------------------------------|
+| automation#11111111-2222-3333-4444-555555555555 | Switch             | Enable / disable the respective automation.                      |
+| software#update-ready                           | Trigger            | Sends an event when there is a software update ready to install. |
 
 The Bridge dynamically creates `automation` channels corresponding to the automations in the Hue App;
 the '11111111-2222-3333-4444-555555555555' is the unique id of the respective automation.
@@ -117,6 +118,7 @@ Device things support some of the following channels:
 | volume                        | Dimmer             | Preset the sound volume to be played on the next `alarm-sound`, `alert-sound`, or `chime-sound` play request.       |
 | duration                      | Number:Time        | Preset the sound duration on the next `alarm-sound` play request.                                                   |
 | mute                          | Switch             | Channel to mute or un-mute the speaker output. Note: it is impossible to mute the `alarm-sound`.                    |
+| gradient-color-`N`            | Color              | Color of the color gradient point `N`. Note: it only uses the HS-part of the HSB, the B-part is ignored.            |
 
 The exact list of channels in a given device is determined at run time when the system is started.
 Each device reports its own live list of capabilities, and the respective list of channels is created accordingly.
@@ -153,6 +155,17 @@ So (for example) the channel value `1002` ((1 * 1000) + 2) means that the second
 The `rotary-steps` channel is a trigger channel.
 When the dial is turned, the channel receives a number corresponding to the number of steps of the last movement of a rotary dial.
 A positive number means the dial was rotated clock-wise, whereas a negative number means it was rotated counter-clockwise.
+
+### Channels for Devices with Multiple (Auxiliary) Lights
+
+Some devices, such as the Hue Twilight or Hue Centris, contain two or more independent lights: a main light and one or more auxiliary lights.
+The binding detects these devices automatically.
+The main light uses the normal channels of the thing, e.g. `brightness` or `color-temperature`, as shown above.
+The auxiliary lights are exposed in an additional channel group called `lightN`, where `N` identifies the auxiliary light id, which provides its own set of channels, e.g. `light2#color`.
+For a Hue Twilight, the back light is `light2`.
+The auxiliary light channels are created dynamically, so only the channels that the auxiliary light actually supports are shown.
+Commands sent to a `lightN` channel control only the auxiliary light, and commands sent to the normal channels control only the main light.
+The `dynamics` channel is also available per light: use `dynamics` for the main light and `lightN#dynamics` for the auxiliary light.
 
 ### Channels for Rooms and Zones
 
@@ -242,6 +255,23 @@ openhab> openhab:hue hue:bridge-api2:g24 things > myThingsFile.things
 ```
 
 ## Rule Actions
+
+### Software Update
+
+The Bridge has a `software#update-ready` channel which is triggered if a software update is ready to install.
+This channel can be used in a rule to initiate a software update of the bridge or its connected `device` things.
+
+```java
+rule "Install Software Update"
+when
+  Channel 'hue:bridge-api2:g24:software#update-ready' triggered
+then
+  val hueActions = getActions("hue","hue:bridge-api2:g24")
+  hueActions.installUpdate()
+end
+```
+
+### Dynamics
 
 This binding includes a rule action, which implements dynamic (i.e. gradual) transitions to a new scene or light(s) state.
 Each thing has a separate action instance, which can be retrieved as follows.

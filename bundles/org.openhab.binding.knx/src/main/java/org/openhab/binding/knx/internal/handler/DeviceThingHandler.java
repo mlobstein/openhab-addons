@@ -12,7 +12,7 @@
  */
 package org.openhab.binding.knx.internal.handler;
 
-import static org.openhab.binding.knx.internal.KNXBindingConstants.*;
+import static org.openhab.binding.knx.internal.KNXBindingConstants.CHANNEL_RESET;
 
 import java.math.BigDecimal;
 import java.time.Duration;
@@ -114,7 +114,7 @@ public class DeviceThingHandler extends BaseThingHandler implements GroupAddress
         boolean modified = false;
         ThingHandlerCallback callback = getCallback();
         if (callback == null) {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.NONE, "Framework failure: callback must not be null");
+            updateStatus(ThingStatus.OFFLINE, "Framework failure: callback must not be null");
             return;
         }
 
@@ -496,7 +496,7 @@ public class DeviceThingHandler extends BaseThingHandler implements GroupAddress
             attachToClient();
         } else if (bridgeStatusInfo.getStatus() == ThingStatus.OFFLINE) {
             detachFromClient();
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.BRIDGE_OFFLINE);
+            updateStatus(ThingStatusDetail.BRIDGE_OFFLINE);
         }
     }
 
@@ -509,8 +509,8 @@ public class DeviceThingHandler extends BaseThingHandler implements GroupAddress
                     updateStatus(ThingStatus.ONLINE);
                     DeviceConfig config = getConfigAs(DeviceConfig.class);
                     if (!filledDescription && config.getFetch()) {
-                        Future<?> descriptionJob = this.descriptionJob;
-                        if (descriptionJob == null || descriptionJob.isCancelled()) {
+                        Future<?> currentDescriptionJob = this.descriptionJob;
+                        if (currentDescriptionJob == null || currentDescriptionJob.isCancelled()) {
                             long initialDelay = Math.round(config.getPingInterval() * random.nextFloat());
                             this.descriptionJob = getBackgroundScheduler().schedule(() -> {
                                 filledDescription = describeDevice(address);
@@ -524,30 +524,34 @@ public class DeviceThingHandler extends BaseThingHandler implements GroupAddress
         } catch (KNXException e) {
             logger.debug("An error occurred while testing the reachability of a thing '{}': {}", getThing().getUID(),
                     e.getMessage());
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
-                    KNXTranslationProvider.I18N.getLocalizedException(e));
+            updateStatus(ThingStatusDetail.COMMUNICATION_ERROR, KNXTranslationProvider.I18N.getLocalizedException(e));
         }
     }
 
     protected void attachToClient() {
         if (!getClient().isConnected()) {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.BRIDGE_OFFLINE);
+            updateStatus(ThingStatusDetail.BRIDGE_OFFLINE);
             return;
         }
         DeviceConfig config = getConfigAs(DeviceConfig.class);
         try {
             if (!config.getAddress().isEmpty()) {
-                updateStatus(ThingStatus.UNKNOWN);
                 address = new IndividualAddress(config.getAddress());
 
                 long pingInterval = config.getPingInterval();
-                long initialPingDelay = Math.round(INITIAL_PING_DELAY * random.nextFloat());
+                if (pingInterval <= 0) {
+                    logger.debug("Polling disabled for '{}' (pingInterval={})", getThing().getUID(), pingInterval);
+                    updateStatus(ThingStatus.ONLINE);
+                } else {
+                    updateStatus(ThingStatus.UNKNOWN);
+                    long initialPingDelay = Math.round(INITIAL_PING_DELAY * random.nextFloat());
 
-                ScheduledFuture<?> pollingJob = this.pollingJob;
-                if ((pollingJob == null || pollingJob.isCancelled())) {
-                    logger.debug("'{}' will be polled every {}s", getThing().getUID(), pingInterval);
-                    this.pollingJob = getBackgroundScheduler().scheduleWithFixedDelay(this::pollDeviceStatus,
-                            initialPingDelay, pingInterval, TimeUnit.SECONDS);
+                    ScheduledFuture<?> currentPollingJob = this.pollingJob;
+                    if ((currentPollingJob == null || currentPollingJob.isCancelled())) {
+                        logger.debug("'{}' will be polled every {}s", getThing().getUID(), pingInterval);
+                        this.pollingJob = getBackgroundScheduler().scheduleWithFixedDelay(this::pollDeviceStatus,
+                                initialPingDelay, pingInterval, TimeUnit.SECONDS);
+                    }
                 }
             } else {
                 updateStatus(ThingStatus.ONLINE);
@@ -555,8 +559,7 @@ public class DeviceThingHandler extends BaseThingHandler implements GroupAddress
         } catch (KNXFormatException e) {
             logger.debug("An exception occurred while setting the individual address '{}': {}", config.getAddress(),
                     e.getMessage());
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.CONFIGURATION_ERROR,
-                    KNXTranslationProvider.I18N.getLocalizedException(e));
+            updateStatus(ThingStatusDetail.CONFIGURATION_ERROR, KNXTranslationProvider.I18N.getLocalizedException(e));
         }
         getClient().registerGroupAddressListener(this);
         scheduleReadJobs();

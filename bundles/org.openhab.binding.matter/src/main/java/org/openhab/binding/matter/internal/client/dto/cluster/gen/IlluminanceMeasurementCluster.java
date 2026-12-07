@@ -36,12 +36,11 @@ public class IlluminanceMeasurementCluster extends BaseCluster {
 
     /**
      * Indicates the illuminance in Lux (symbol lx) as follows:
-     * - MeasuredValue &#x3D; 10,000 x log10(illuminance) + 1,
-     * where 1 lx &lt;&#x3D; illuminance &lt;&#x3D; 3.576 Mlx, corresponding to a MeasuredValue in the range 1 to
-     * 0xFFFE.
+     * - MeasuredValue = 10,000 x log10(illuminance) + 1,
+     * where 1 lx $<=$ illuminance $<=$ 3.576 Mlx, corresponding to a MeasuredValue in the range 1 to 0xFFFE.
      * The MeasuredValue attribute can take the following values:
      * - 0 indicates a value of illuminance that is too low to be measured,
-     * - MinMeasuredValue &lt;&#x3D; MeasuredValue &lt;&#x3D; MaxMeasuredValue under normal circumstances,
+     * - MinMeasuredValue $<=$ MeasuredValue $<=$ MaxMeasuredValue under normal circumstances,
      * - null indicates that the illuminance measurement is invalid.
      * The MeasuredValue attribute is updated continuously as new measurements are made.
      */
@@ -64,7 +63,7 @@ public class IlluminanceMeasurementCluster extends BaseCluster {
      * Indicates the electronic type of the light sensor. This attribute shall be set to one of the non-reserved values
      * listed in LightSensorTypeEnum or null in case the sensor type is unknown.
      */
-    public Integer lightSensorType; // 4 uint8 R V
+    public LightSensorTypeEnum lightSensorType; // 4 LightSensorTypeEnum R V
 
     // Enums
     public enum LightSensorTypeEnum implements MatterEnum {

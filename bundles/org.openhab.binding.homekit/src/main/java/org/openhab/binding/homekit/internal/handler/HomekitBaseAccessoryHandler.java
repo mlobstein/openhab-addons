@@ -15,6 +15,8 @@ package org.openhab.binding.homekit.internal.handler;
 import static org.openhab.binding.homekit.internal.HomekitBindingConstants.*;
 
 import java.io.IOException;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.NoSuchAlgorithmException;
@@ -36,6 +38,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -61,6 +64,7 @@ import org.openhab.binding.homekit.internal.session.EventListener;
 import org.openhab.binding.homekit.internal.transport.IpTransport;
 import org.openhab.core.config.core.Configuration;
 import org.openhab.core.i18n.TranslationProvider;
+import org.openhab.core.io.net.mac.MacResolver;
 import org.openhab.core.library.types.RawType;
 import org.openhab.core.thing.Bridge;
 import org.openhab.core.thing.Channel;
@@ -127,9 +131,12 @@ public abstract class HomekitBaseAccessoryHandler extends BaseThingHandler imple
     protected final HomekitTypeProvider typeProvider;
     protected final TranslationProvider i18nProvider;
     protected final Bundle bundle;
+    private final MacResolver macResolver;
 
     protected boolean isBridgedAccessory = false;
     protected final Throttler throttler = new Throttler();
+
+    private final AtomicReference<@Nullable String> ipPendingMacResolve = new AtomicReference<>();
 
     /**
      * A helper class that runs a {@link Callable} and enforces a minimum delay between calls.
@@ -175,17 +182,19 @@ public abstract class HomekitBaseAccessoryHandler extends BaseThingHandler imple
 
     public HomekitBaseAccessoryHandler(Thing thing, HomekitTypeProvider typeProvider, HomekitKeyStore keyStore,
             TranslationProvider translationProvider, Bundle bundle,
-            HomekitMdnsDiscoveryParticipant discoveryParticipant) {
+            HomekitMdnsDiscoveryParticipant discoveryParticipant, MacResolver macResolver) {
         super(thing);
         this.typeProvider = typeProvider;
         this.keyStore = keyStore;
         this.i18nProvider = translationProvider;
         this.bundle = bundle;
         this.discoveryParticipant = discoveryParticipant;
+        this.macResolver = macResolver;
     }
 
     @Override
     public void dispose() {
+        ipPendingMacResolve.set(null);
         notReadyThings.clear();
         eventedCharacteristics.clear();
         polledCharacteristics.clear();
@@ -319,7 +328,7 @@ public abstract class HomekitBaseAccessoryHandler extends BaseThingHandler imple
         Ed25519PublicKeyParameters accessoryKey = keyStore.getAccessoryKey(uniqueId);
         if (accessoryKey == null) {
             logger.debug("{} no stored pairing credentials", thing.getUID());
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.CONFIGURATION_ERROR, "@text/error.not-paired");
+            updateStatus(ThingStatusDetail.AUTHORIZATION_PENDING, "@text/error.not-paired");
             return false;
         }
 
@@ -356,11 +365,14 @@ public abstract class HomekitBaseAccessoryHandler extends BaseThingHandler imple
             return false;
         } catch (NoSuchAlgorithmException | NoSuchProviderException | IllegalAccessException
                 | InvalidCipherTextException | IOException | TimeoutException | ExecutionException
-                | IllegalStateException e) {
+                | IllegalStateException | SecurityException e) {
             logger.debug("{} restored pairing was not verified", thing.getUID(), e);
             sessionUpgradeInProgress.set(false);
             scheduleConnectionAttempt();
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.CONFIGURATION_ERROR,
+            updateStatus(
+                    e instanceof InvalidCipherTextException || e instanceof SecurityException
+                            ? ThingStatusDetail.AUTHORIZATION_PENDING
+                            : ThingStatusDetail.CONFIGURATION_ERROR,
                     THING_STATUS_FMT.formatted("error.pairing-verification-failed", e.getMessage()));
             return false;
         }
@@ -458,7 +470,7 @@ public abstract class HomekitBaseAccessoryHandler extends BaseThingHandler imple
     private @Nullable String checkedIpAddress() {
         Object obj = getConfig().get(CONFIG_IP_ADDRESS);
         if (obj == null || !(obj instanceof String ipAddress) || !IPV4_PATTERN.matcher(ipAddress).matches()) {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.CONFIGURATION_ERROR, "@text/error.invalid-ip-address");
+            updateStatus(ThingStatusDetail.CONFIGURATION_ERROR, "@text/error.invalid-ip-address");
             return null;
         }
         return ipAddress;
@@ -466,7 +478,7 @@ public abstract class HomekitBaseAccessoryHandler extends BaseThingHandler imple
 
     private @Nullable String checkedUniqueId() {
         if (!(getConfig().get(CONFIG_UNIQUE_ID) instanceof String uniqueId) || uniqueId.isBlank()) {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.CONFIGURATION_ERROR, "@text/error.missing-unique-id");
+            updateStatus(ThingStatusDetail.CONFIGURATION_ERROR, "@text/error.missing-unique-id");
             return null;
         }
         return uniqueId;
@@ -475,7 +487,7 @@ public abstract class HomekitBaseAccessoryHandler extends BaseThingHandler imple
     private @Nullable String checkedHostName() {
         Object obj = getConfig().get(CONFIG_HTTP_HOST_HEADER);
         if (obj == null || !(obj instanceof String hostName)) {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.CONFIGURATION_ERROR, "@text/error.invalid-host-name");
+            updateStatus(ThingStatusDetail.CONFIGURATION_ERROR, "@text/error.invalid-host-name");
             return null;
         }
         if (!hostName.isBlank() && !HOST_PATTERN.matcher(hostName).matches()) {
@@ -487,8 +499,7 @@ public abstract class HomekitBaseAccessoryHandler extends BaseThingHandler imple
     private @Nullable Long checkedAccessoryId() {
         accessoryId = getAccessoryId();
         if (accessoryId == null) {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.CONFIGURATION_ERROR,
-                    "@text/error.invalid-accessory-id");
+            updateStatus(ThingStatusDetail.CONFIGURATION_ERROR, "@text/error.invalid-accessory-id");
             return null;
         }
         return accessoryId;
@@ -498,9 +509,13 @@ public abstract class HomekitBaseAccessoryHandler extends BaseThingHandler imple
         try {
             IpTransport ipTransport = new IpTransport(ipAddress, hostName, this);
             this.ipTransport = ipTransport;
+            if (!isBridgedAccessory) {
+                String ipOnly = ipAddress.split(":")[0];
+                updateMacAddressProperty(ipOnly);
+            }
             return ipTransport;
         } catch (IOException e) {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
+            updateStatus(ThingStatusDetail.COMMUNICATION_ERROR,
                     THING_STATUS_FMT.formatted("error.failed-to-connect", e.getMessage()));
         }
         return null;
@@ -560,7 +575,10 @@ public abstract class HomekitBaseAccessoryHandler extends BaseThingHandler imple
         } catch (Exception e) {
             // catch all; log all exceptions
             logger.debug("{} pairing / verification failed '{}'", thing.getUID(), e.getMessage(), e);
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.CONFIGURATION_ERROR,
+            updateStatus(
+                    e instanceof InvalidCipherTextException || e instanceof SecurityException
+                            ? ThingStatusDetail.AUTHORIZATION_PENDING
+                            : ThingStatusDetail.CONFIGURATION_ERROR,
                     THING_STATUS_FMT.formatted("error.pairing-verification-failed", e.getMessage()));
             return ACTION_RESULT_ERROR_FORMAT.formatted("pairing error");
         }
@@ -606,7 +624,7 @@ public abstract class HomekitBaseAccessoryHandler extends BaseThingHandler imple
     public String unpair() {
         String result = unpairInner();
         if (result.startsWith(ACTION_RESULT_OK)) {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.CONFIGURATION_ERROR, "@text/error.not-paired");
+            updateStatus(ThingStatusDetail.AUTHORIZATION_PENDING, "@text/error.not-paired");
         }
         return result;
     }
@@ -636,10 +654,14 @@ public abstract class HomekitBaseAccessoryHandler extends BaseThingHandler imple
                 break; // only one accessory information service per accessory
             }
         }
-        // for bridged-accessories add the unique id i.e. representation property
-        if (getBridge() instanceof Bridge bridge && bridge.getHandler() instanceof HomekitBridgeHandler bridgeHandler
-                && bridgeHandler.getThing().getConfiguration().get(CONFIG_UNIQUE_ID) instanceof String bridgeUniqueId) {
-            thingProperties.put(PROPERTY_UNIQUE_ID, STRING_AID_FMT.formatted(bridgeUniqueId, accessoryId));
+        // for bridged-accessories only..
+        if (getBridge() instanceof Bridge bridge && bridge.getHandler() instanceof HomekitBridgeHandler bridgeHandler) {
+            // add the unique id
+            if (bridgeHandler.getThing().getConfiguration().get(CONFIG_UNIQUE_ID) instanceof String bridgeUniqueId) {
+                thingProperties.put(PROPERTY_UNIQUE_ID, STRING_AID_FMT.formatted(bridgeUniqueId, accessoryId));
+            }
+            // remove mac address (if any) to eliminate risk of discovery service representation property confusion
+            thingProperties.remove(Thing.PROPERTY_MAC_ADDRESS);
         }
         thing.setProperties(thingProperties);
     }
@@ -964,11 +986,61 @@ public abstract class HomekitBaseAccessoryHandler extends BaseThingHandler imple
      *            expanded to the i18n text id "error.event-subscribe-error" for the UI
      */
     protected void onCommunicationError(Exception exception, String i18nSuffix) {
-        String message = exception.getMessage();
+        String message = exception.toString();
         logger.debug("{} {} {}, reconnecting..", thing.getUID(), i18nSuffix, message);
-        logger.trace("{} stack trace", thing.getUID(), exception);
+        if (logger.isTraceEnabled()) {
+            try (StringWriter sw = new StringWriter(); PrintWriter pw = new PrintWriter(sw)) {
+                exception.printStackTrace(pw);
+                logger.trace("{} stack trace:\n{}", thing.getUID(), sw.toString().trim());
+            } catch (IOException e) {
+            }
+        }
         String description = THING_STATUS_FMT.formatted("error." + i18nSuffix.replace(' ', '-'), message);
-        updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR, description);
+        updateStatus(ThingStatusDetail.COMMUNICATION_ERROR, description);
         scheduleConnectionAttempt();
+    }
+
+    /**
+     * Updates the MAC address property of the thing based on the given IP address. This is called when
+     * the thing goes online, and it attempts to resolve the MAC address from the IP address using the
+     * {@link MacResolver} component. It applies the update when the mac resolve future returns.
+     */
+    private void updateMacAddressProperty(String ip) {
+        if (ip.isBlank()) {
+            return;
+        }
+        // avoid duplicate in-flight resolutions
+        String previous = ipPendingMacResolve.getAndSet(ip);
+        if (Objects.equals(previous, ip)) {
+            return; // already resolving this IP
+        }
+        macResolver.resolveMac(ip).whenComplete((mac, ex) -> {
+            if (mac != null) {
+                macAddressResolved(ip, mac);
+            } else {
+                ipPendingMacResolve.compareAndSet(ip, null);
+                logger.trace("{} MAC resolution failed", ip);
+            }
+        });
+    }
+
+    /**
+     * Lambda method called by the MacResolver class CompletableFuture. Called when a MAC address has been resolved for
+     * a given IP address. If the resolved IP address matches the current IP address configuration of the thing, it
+     * updates the thing properties with the resolved MAC address. Otherwise, it ignores the resolved MAC address.
+     *
+     * @param ip the IP address for which the MAC address has been resolved
+     * @param mac the resolved MAC address
+     */
+    private void macAddressResolved(String ip, String mac) {
+        if (!ipPendingMacResolve.compareAndSet(ip, null)) {
+            return; // either no resolution in progress or IP does not match
+        }
+        thing.setProperty(Thing.PROPERTY_MAC_ADDRESS, mac);
+        logger.trace("{} set mac property {}", thing.getUID(), mac);
+        if (thing.getProperties().get(PROPERTY_CONVERTED_FROM_ACCESSORY) != null
+                && thing.getConfiguration().getProperties().get(CONFIG_UNIQUE_ID) instanceof String uniqueId) {
+            discoveryParticipant.setTypeMapping(true, uniqueId, mac);
+        }
     }
 }

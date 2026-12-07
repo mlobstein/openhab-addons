@@ -44,7 +44,23 @@ import org.slf4j.LoggerFactory;
 /**
  * {@link ShellyManager} implements the Shelly Manager
  *
+ * built-in management interface is served at /shelly/manager via ShellyManagerServlet
+ *
+ * It provides:
+ *
+ * - Device overview: all registered things, their status, firmware version, WiFi signal
+ * - Per-device control panel: relay toggle, roller position, reboot, factory reset
+ * - OTA firmware update trigger with version comparison
+ *
+ * Pages extend ShellyManagerPage and return a ShellyMgrResponse containing MIME
+ * type and HTML body. The servlet routes to the appropriate page class based on URL path.
+ *
+ * Handlers expose themselves to the manager via ShellyManagerInterface, which
+ * ShellyBaseHandler implements. ShellyThingTable holds the registry of all active
+ * handlers, making them accessible from the servlet without direct coupling.
+ *
  * @author Markus Michels - Initial contribution
+ *
  */
 @NonNullByDefault
 @Component(service = ShellyManager.class)
@@ -53,6 +69,7 @@ public class ShellyManager {
     private final Logger logger = LoggerFactory.getLogger(ShellyManager.class);
     private final ShellyManagerCache<String, FwRepoEntry> firmwareRepo;
     private final ShellyManagerCache<String, FwArchList> firmwareArch;
+    private final ShellyManagerOtaPage otaPage;
 
     @Activate
     public ShellyManager(@Reference ConfigurationAdmin configurationAdmin,
@@ -70,10 +87,10 @@ public class ShellyManager {
                 httpClient, localIp, localPort, handlerFactory, firmwareRepo, firmwareArch));
         pages.put(SHELLY_MGR_ACTION_URI, new ShellyManagerActionPage(configurationAdmin, translationProvider,
                 httpClient, localIp, localPort, handlerFactory, firmwareRepo, firmwareArch));
-        pages.put(SHELLY_MGR_FWUPDATE_URI, new ShellyManagerOtaPage(configurationAdmin, translationProvider, httpClient,
-                localIp, localPort, handlerFactory, firmwareRepo, firmwareArch));
-        pages.put(SHELLY_MGR_OTA_URI, new ShellyManagerOtaPage(configurationAdmin, translationProvider, httpClient,
-                localIp, localPort, handlerFactory, firmwareRepo, firmwareArch));
+        otaPage = new ShellyManagerOtaPage(configurationAdmin, translationProvider, httpClient, localIp, localPort,
+                handlerFactory, firmwareRepo, firmwareArch);
+        pages.put(SHELLY_MGR_FWUPDATE_URI, otaPage);
+        pages.put(SHELLY_MGR_OTA_URI, otaPage);
         pages.put(SHELLY_MGR_IMAGES_URI, new ShellyManagerImageLoader(configurationAdmin, translationProvider,
                 httpClient, localIp, localPort, handlerFactory, firmwareRepo, firmwareArch));
         pages.put(SHELLY_MANAGER_URI, new ShellyManagerOverviewPage(configurationAdmin, translationProvider, httpClient,
@@ -86,6 +103,7 @@ public class ShellyManager {
 
     @Deactivate
     protected void deactivate() {
+        otaPage.dispose();
         firmwareRepo.dispose();
         firmwareArch.dispose();
     }

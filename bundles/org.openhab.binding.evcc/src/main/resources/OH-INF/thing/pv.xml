@@ -25,8 +25,20 @@
 		<description>Current power of this photovoltaic system in Watt</description>
 		<category>Power</category>
 		<tags>
-			<tag>Measurement</tag>
-			<tag>Power</tag>
+			<point>Measurement</point>
+			<property>Power</property>
+		</tags>
+		<state pattern="%.0f %unit%" readOnly="true"/>
+		<autoUpdatePolicy>veto</autoUpdatePolicy>
+	</channel-type>
+	<channel-type id="pv-energy">
+		<item-type unitHint="kWh">Number:Energy</item-type>
+		<label>PV Energy</label>
+		<description>Accumulated energy of this photovoltaic system in Kilowatt hours</description>
+		<category>Energy</category>
+		<tags>
+			<point>Measurement</point>
+			<property>Energy</property>
 		</tags>
 		<state pattern="%.0f %unit%" readOnly="true"/>
 		<autoUpdatePolicy>veto</autoUpdatePolicy>

@@ -20,6 +20,7 @@ Here is a product picture of how this Weather Station looks like:
 ![WH2650](doc/WH2650.png)
 
 This binding works offline by [implementing the wire protocol](https://oss.ecowitt.net/uploads/20260112/TCP%20API%20Interface%20Communication%20Protocol%20V1.7.0.pdf) of the WiFi gateway device.
+Gateways that additionally expose the [Ecowitt HTTP API](https://oss.ecowitt.net/uploads/20260114/HTTP%20API%20interface%20Protocol%20(Generic)-(V1.0.6-2026-1-14)%20.pdf) are used via that API instead, which is selected automatically during discovery (see [Protocol](#protocol)).
 
 ## Discussion
 
@@ -27,7 +28,7 @@ If you have any issues or feedback, please feel free to [get in touch via the co
 
 ## Supported Things
 
-- `weatherstation`: A Fine Offset gateway device with the ThingTypeUID `fineoffsetweatherstation:weatherstation` which supports the [wire protocol](https://oss.ecowitt.net/uploads/20260112/TCP%20API%20Interface%20Communication%20Protocol%20V1.7.0.pdf) e.g.:
+- `gateway`: A Fine Offset gateway device with the ThingTypeUID `fineoffsetweatherstation:gateway` which supports the [wire protocol](https://oss.ecowitt.net/uploads/20260112/TCP%20API%20Interface%20Communication%20Protocol%20V1.7.0.pdf) e.g.:
   - HP2550
   - HP3500
   - GW1000
@@ -49,7 +50,7 @@ If you have any issues or feedback, please feel free to [get in touch via the co
   - WS980 ELV (tested)
   - WittBoy (tested)
 - `sensor`: A Fine Offset sensor which is connected to the bridge with the ThingTypeUID `fineoffsetweatherstation:sensor`.
-  Since the gateway collects all the sensor data and harmonizes them, the sensor thing itself will only hold information about the signal and battery status.
+  It holds the signal and battery status of the sensor and, for the discrete add-on sensors, their measured values (see [`sensor` Channels](#sensor-channels)).
   This is a list of sensors supported by the protocol:
   - WH24 - 7-in-1 weather station, Sensor for wind speed & direction, solar radiation & light, temperature, humidity, rainfall
   - WH25 - 3-in-1 sensor temperature, humidity, pressure
@@ -68,6 +69,10 @@ If you have any issues or feedback, please feel free to [get in touch via the co
   - WH68 - 4-in-1 weather station - Solar-powered sensor for wind speed & direction, solar radiation & light
   - WH80 - 6-in-1 weather station - Ultrasonic sensor for wind speed & direction, solar radiation & light, temperature & humidity
   - WH90 - 7-in-1 weather station - Ultrasonic sensor for wind speed & direction, solar radiation & light, temperature, humidity and haptic rainfall Sensor
+  - WS85 - Sensor for wind speed & direction and rainfall
+  - WH54 - Liquid depth sensor (LDS)
+  - WN20 - Rain Gauge Mini
+  - WN38 - Black globe temperature sensor
 
 ### Unsupported Devices
 
@@ -90,13 +95,38 @@ This binding support discovery of Fine Offset gateway devices by sending a broad
 
 ### `gateway` Thing Configuration
 
-| Name             | Type    | Description                                                                                  | Default | Required | Advanced |
-|------------------|---------|----------------------------------------------------------------------------------------------|---------|----------|----------|
-| ip               | text    | The Hostname or IP address of the device                                                     | N/A     | yes      | no       |
-| port             | integer | The network port of the gateway                                                              | 45000   | yes      | no       |
-| protocol         | text    | The protocol to use for communicating with the gateway, valid values are: `DEFAULT` or `ELV` | DEFAULT | no       | no       |
-| pollingInterval  | integer | Polling period for refreshing the data in seconds                                            | 16      | yes      | yes      |
-| discoverInterval | integer | Interval in seconds to fetch registered sensors, battery status and signal strength          | 900     | yes      | yes      |
+| Name                    | Type    | Description                                                                                   | Default | Required | Advanced |
+|-------------------------|---------|-----------------------------------------------------------------------------------------------|---------|----------|----------|
+| ip                      | text    | The Hostname or IP address of the device                                                      | N/A     | yes      | no       |
+| port                    | integer | The TCP port of the gateway (not used by `HTTP_ECOWITT`, which always uses port 80)           | 45000   | yes      | no       |
+| protocol                | text    | The protocol to use, see [Protocol](#protocol): `DEFAULT`, `ELV` or `HTTP_ECOWITT`            | DEFAULT | no       | no       |
+| pollingInterval         | integer | Polling period for refreshing the data in seconds                                             | 16      | yes      | yes      |
+| discoverInterval        | integer | Interval in seconds to fetch registered sensors, battery status and signal strength           | 900     | yes      | yes      |
+| timeout                 | integer | Seconds to wait for a connection or an answer; increase it for slow Wi-Fi links               | 10      | no       | yes      |
+| failedPollsUntilOffline | integer | Consecutive failed polls before the gateway goes OFFLINE; until then the last values are kept | 3       | no       | yes      |
+
+#### Protocol
+
+| Value          | Description                                                                                                                       |
+|----------------|-----------------------------------------------------------------------------------------------------------------------------------|
+| `DEFAULT`      | The TCP binary protocol (port 45000), used by most Fine Offset gateways.                                                          |
+| `ELV`          | The TCP binary protocol variant used by ELV devices (e.g. WS980).                                                                 |
+| `HTTP_ECOWITT` | The Ecowitt HTTP API (port 80), see below.                                                                                        |
+
+The HTTP API reports more data (e.g. the _feels like_ temperature, a piezo _raining_ indicator and solar radiation in W/m²) and is preferred automatically during discovery when the gateway answers `get_version` with `"platform": "ecowitt"`.
+Discovery probes the HTTP API first and falls back to the TCP protocols.
+
+Ecowitt no longer maintains the TCP protocol (announced January 2026): sensors introduced from then on are only reported via the HTTP API.
+Gateways that support the HTTP API should therefore use `HTTP_ECOWITT`.
+Switching an existing gateway Thing to it keeps its sensor Things, and values reported by both protocols keep their channels.
+
+Values reported by the HTTP API in the unit configured on the gateway (e.g. °F, inHg, mph) are normalized to the binding's units, so the channels are identical regardless of the transport or the gateway's display settings.
+A few channels are only available via the HTTP API and therefore only appear on gateways using the `HTTP_ECOWITT` protocol: `temperature-feels-like`, `vapor-pressure-deficit`, `irradiation-solar`, `piezo-rain-state`, `rain-24-hours`, `piezo-rain-24-hours` and the WH54 channels `air-distance-lds-channel-<n>` and `liquid-depth-lds-channel-<n>`.
+The HTTP API does not report the 24-hour PM2.5 averages of the WH41 sensors (`air-quality-24-hour-average-channel-<n>`).
+
+The gateways report the rain gauge calibration factor (rain gain) where older firmware reported the rainfall of the current hour, so `rain-gain` replaces `rain-hour` and `piezo-rain-hour`, except for the `ELV` protocol, which still reports `rain-hour`.
+The piezo rain gauge reports no gain with its readings (its per-range gains are calibration settings), so it has no gain channel.
+As far as WS85 sensor type and similar models, like WS80 and WH90, the `batteryLevel` channel is only available via the HTTP API.
 
 ### `sensor` Thing Configuration
 
@@ -156,10 +186,29 @@ Valid sensors:
 - WH35_CH7
 - WH35_CH8
 - WH90
+- WS85
+- WH51_CH9
+- WH51_CH10
+- WH51_CH11
+- WH51_CH12
+- WH51_CH13
+- WH51_CH14
+- WH51_CH15
+- WH51_CH16
+- WH54_CH1
+- WH54_CH2
+- WH54_CH3
+- WH54_CH4
+- WN20
+- WN38
 
 ## Channels
 
 ### `gateway` Channels
+
+The channels are created dynamically for the values the gateway reports.
+A channel is removed again when its value has been missing from 60 consecutive polls (e.g. because its sensor was unpaired); the same applies to the measurement channels of a `sensor` Thing, except while the gateway receives no signal from the sensor.
+A failed poll does not count towards this.
 
 | Channel                               | Type                 | Read/Write | Description                                    |
 |---------------------------------------|----------------------|------------|------------------------------------------------|
@@ -168,22 +217,30 @@ Valid sensors:
 | temperature-dew-point                 | Number:Temperature   | R          | Dew Point                                      |
 | temperature-wind-chill                | Number:Temperature   | R          | Perceived Temperature                          |
 | temperature-heat-index                | Number:Temperature   | R          | Heat Index                                     |
+| temperature-feels-like                | Number:Temperature   | R          | Feels Like Temperature (HTTP API only)         |
+| temperature-black-globe               | Number:Temperature   | R          | Black Globe Temperature                        |
+| temperature-wet-bulb-globe            | Number:Temperature   | R          | Wet Bulb Globe Temperature                     |
 | humidity-indoor                       | Number:Dimensionless | R          | Humidity Inside                                |
 | humidity-outdoor                      | Number:Dimensionless | R          | Humidity Outside                               |
+| vapor-pressure-deficit                | Number:Pressure      | R          | Vapor Pressure Deficit (HTTP API only)         |
 | pressure-absolute                     | Number:Pressure      | R          | Absolute Pressure                              |
 | pressure-relative                     | Number:Pressure      | R          | Relative Pressure                              |
 | direction-wind                        | Number:Angle         | R          | Wind Direction                                 |
+| direction-wind-avg-10min              | Number:Angle         | R          | Wind Direction (10-Minute Average)             |
 | speed-wind                            | Number:Speed         | R          | Wind Speed                                     |
 | speed-gust                            | Number:Speed         | R          | Gust Speed                                     |
 | rain-event                            | Number:Length        | R          | Amount of Rainfall At the last Rain            |
 | rain-rate                             | Number:Speed         | R          | Rainfall Rate                                  |
-| rain-hour                             | Number:Length        | R          | Rainfall Current Hour                          |
+| rain-gain                             | Number               | R          | Rain gauge calibration factor (advanced)       |
+| rain-hour                             | Number:Length        | R          | Rainfall Current Hour (`ELV` protocol only)    |
+| rain-24-hours                         | Number:Length        | R          | Rainfall Last 24 Hours                         |
 | rain-day                              | Number:Length        | R          | Rainfall Today                                 |
 | rain-week                             | Number:Length        | R          | Rainfall this Week                             |
 | rain-month                            | Number:Length        | R          | Rainfall this Month                            |
 | rain-year                             | Number:Length        | R          | Rainfall this Year                             |
 | rain-total                            | Number:Length        | R          | Rainfall Total                                 |
 | illumination                          | Number:Illuminance   | R          | Light Intensity                                |
+| irradiation-solar                     | Number:Intensity     | R          | Solar Irradiation (HTTP API only)              |
 | irradiation-uv                        | Number:Intensity     | R          | UV Irradiation                                 |
 | uv-index                              | Number:Dimensionless | R          | UV Index                                       |
 | wind-max-day                          | Number:Speed         | R          | Maximum Wind Speed Today                       |
@@ -235,6 +292,14 @@ Valid sensors:
 | moisture-soil-channel-14              | Number:Dimensionless | R          | Soil Moisture Channel 14                       |
 | moisture-soil-channel-15              | Number:Dimensionless | R          | Soil Moisture Channel 15                       |
 | moisture-soil-channel-16              | Number:Dimensionless | R          | Soil Moisture Channel 16                       |
+| air-distance-lds-channel-1            | Number:Length        | R          | Air Distance (WH54) Channel 1                  |
+| air-distance-lds-channel-2            | Number:Length        | R          | Air Distance (WH54) Channel 2                  |
+| air-distance-lds-channel-3            | Number:Length        | R          | Air Distance (WH54) Channel 3                  |
+| air-distance-lds-channel-4            | Number:Length        | R          | Air Distance (WH54) Channel 4                  |
+| liquid-depth-lds-channel-1            | Number:Length        | R          | Liquid Depth (WH54) Channel 1                  |
+| liquid-depth-lds-channel-2            | Number:Length        | R          | Liquid Depth (WH54) Channel 2                  |
+| liquid-depth-lds-channel-3            | Number:Length        | R          | Liquid Depth (WH54) Channel 3                  |
+| liquid-depth-lds-channel-4            | Number:Length        | R          | Liquid Depth (WH54) Channel 4                  |
 | air-quality-24-hour-average-channel-1 | Number:Density       | R          | PM2.5 Air Quality 24 Hour Average Channel 1    |
 | air-quality-24-hour-average-channel-2 | Number:Density       | R          | PM2.5 Air Quality 24 Hour Average Channel 2    |
 | air-quality-24-hour-average-channel-3 | Number:Density       | R          | PM2.5 Air Quality 24 Hour Average Channel 3    |
@@ -270,7 +335,7 @@ Valid sensors:
 | sensor-co2-pm25-24-hour-average       | Number:Density       | R          | PM2.5 Air Quality 24 Hour Average (CO2-Sensor) |
 | sensor-co2-co2                        | Number:Dimensionless | R          | CO2                                            |
 | sensor-co2-co2-24-hour-average        | Number:Dimensionless | R          | CO2 24 Hour Average                            |
-| sensor-co2-wh46-battery-level         | Number:Dimensionless | R          | Battery status WH46                            |
+| sensor-co2-wh46-battery-level         | Number               | R          | Battery Level WH46                             |
 | leaf-wetness-channel-1                | Number:Dimensionless | R          | Leaf Moisture Channel 1                        |
 | leaf-wetness-channel-2                | Number:Dimensionless | R          | Leaf Moisture Channel 2                        |
 | leaf-wetness-channel-3                | Number:Dimensionless | R          | Leaf Moisture Channel 3                        |
@@ -280,8 +345,9 @@ Valid sensors:
 | leaf-wetness-channel-7                | Number:Dimensionless | R          | Leaf Moisture Channel 7                        |
 | leaf-wetness-channel-8                | Number:Dimensionless | R          | Leaf Moisture Channel 8                        |
 | piezo-rain-rate                       | Number:Speed         | R          | Piezo - Rainfall Rate                          |
+| piezo-rain-state                      | Switch               | R          | Piezo - Raining (HTTP API only)                |
 | piezo-rain-event                      | Number:Length        | R          | Piezo - Amount of Rainfall At the last Rain    |
-| piezo-rain-hour                       | Number:Length        | R          | Piezo - Rainfall Current Hour                  |
+| piezo-rain-24-hours                   | Number:Length        | R          | Piezo - Rainfall Last 24 Hours                 |
 | piezo-rain-day                        | Number:Length        | R          | Piezo - Rainfall Today                         |
 | piezo-rain-week                       | Number:Length        | R          | Piezo - Rainfall this Week                     |
 | piezo-rain-month                      | Number:Length        | R          | Piezo - Rainfall this Month                    |
@@ -300,6 +366,33 @@ Especially the channels `temperature-dew-point` or `temperature-wind-chill` are 
 | batteryVoltage | Number:ElectricPotential | R          | The sensors battery voltage |
 | lowBattery     | Switch                   | R          | The sensors battery status  |
 
+Only the battery channels the sensor reports a value for are present; which ones depends on the sensor type and on the protocol (e.g. the TCP protocol reports a voltage for a WH51, the HTTP API a level).
+A sensor the gateway receives no signal from is OFFLINE (COMMUNICATION_ERROR), and a sensor no longer paired with the gateway is OFFLINE (GONE).
+Until the gateway has reported the sensor, its status is UNKNOWN.
+
+## Deprecated channels
+
+Discrete add-on sensors (WH31, WH51, WH41, WH55, WH57, WH34, WH35, WH45, WH25) now expose their measured values
+directly on their own sensor Thing, alongside the signal and battery channels. The corresponding dynamic channels on
+the gateway (bridge) Thing are still created and updated for backwards compatibility, but are **deprecated**: their
+description carries a translatable note naming the full `ChannelUID` of the equivalent channel on the sensor Thing.
+For example, when a WH51 soil-moisture sensor is configured as `WH51_CH1` under a gateway with id `3906700515`:
+
+```text
+(deprecated — this value is now also available on the sensor Thing as channel: fineoffsetweatherstation:sensor:3906700515:WH51_CH1:moisture-soil-channel)
+```
+
+When no matching sensor Thing is yet configured in openHAB, the note reads:
+
+```text
+(deprecated — this value is now also available on the sensor Thing)
+```
+
+Prefer linking your items to the channels on the sensor Thing; the gateway-side duplicates may be removed in a future release.
+
+This does not affect the main outdoor array (WH24/WH65/WH69/WH68/WH80/WH90/WS85), the rain group, or the aggregate
+`common_list` values — those remain gateway-only.
+
 ## Full Example
 
 This is an example configuration for the WH2650 gateway
@@ -309,9 +402,9 @@ _weatherstation.things_:
 ```java
 Bridge fineoffsetweatherstation:gateway:3906700515 "Weather station" [
      ip="192.168.1.42",
-     port="45000",
-     discoverInterval="900",
-     pollingInterval="16",
+     port=45000,
+     discoverInterval=900,
+     pollingInterval=16,
      protocol="DEFAULT"
 ] {
  Thing sensor WH25 "WH25" [sensor="WH25"]
@@ -323,31 +416,31 @@ _weatherstation.items_:
 
 ```java
 Group WH25 "WH25"  <Sensor> ["Sensor"]
-Number SignalWH25        "Signal WH25"      <QualityOfService> (WH25) ["Measurement", "Level"] { channel="fineoffsetweatherstation:sensor:3906700515:WH25:signal" }
-Switch BatteryStatusWH25 "Low Battery WH25" <LowBattery>       (WH25) ["Energy", "LowBattery"] { channel="fineoffsetweatherstation:sensor:3906700515:WH25:lowBattery" }
+Number SignalWH25        "Signal WH25"      <QualityOfService> (WH25) ["Measurement", "SignalStrength"] { channel="fineoffsetweatherstation:sensor:3906700515:WH25:signal" }
+Switch BatteryStatusWH25 "Low Battery WH25" <LowBattery>       (WH25) ["Alarm", "LowBattery"] { channel="fineoffsetweatherstation:sensor:3906700515:WH25:lowBattery" }
 
 Group WH65 "WH65"  <Sensor> ["Sensor"]
-Number SignalWH65 "Signal WH65" <QualityOfService> (WH65) ["Measurement", "Level"] { channel="fineoffsetweatherstation:sensor:3906700515:WH65:signal" }
-Switch BatteryStatusWH65 "Low Battery WH65" <LowBattery> (WH65) ["Energy", "LowBattery"] { channel="fineoffsetweatherstation:sensor:3906700515:WH65:lowBattery" }
+Number SignalWH65 "Signal WH65" <QualityOfService> (WH65) ["Measurement", "SignalStrength"] { channel="fineoffsetweatherstation:sensor:3906700515:WH65:signal" }
+Switch BatteryStatusWH65 "Low Battery WH65" <LowBattery> (WH65) ["Alarm", "LowBattery"] { channel="fineoffsetweatherstation:sensor:3906700515:WH65:lowBattery" }
 
 Group gOutdoor "Outdoor" ["Location"]
 Number:Temperature        weather_temperature_outdoor  "Outdoor Temperature"                 <Temperature> (gOutdoor) ["Measurement", "Temperature"] { channel="fineoffsetweatherstation:gateway:3906700515:temperature-outdoor" }
 Number:Temperature        weather_temperature_indoor   "Inside temperature"                  <Temperature>            ["Measurement", "Temperature"]  { channel="fineoffsetweatherstation:gateway:3906700515:temperature-indoor" }
-Number:Dimensionless      weather_humidity_indoor      "Humidity inside"                     <Humidity>               ["Measurement", "Humidity"]     { channel="fineoffsetweatherstation:gateway:3906700515:humidity-indoor" }
-Number:Pressure           weather_pressure_absolute    "Absolute pressure"                   <Pressure>    (gOutdoor) ["Measurement", "Pressure"]     { channel="fineoffsetweatherstation:gateway:3906700515:pressure-absolute" }
-Number:Pressure           weather_pressure_relative    "Relative pressure"                   <Pressure>    (gOutdoor) ["Measurement", "Pressure"]     { channel="fineoffsetweatherstation:gateway:3906700515:pressure-relative" }
-Number:Dimensionless      weather_humidity_outdoor     "Humidity outside"                    <Humidity>    (gOutdoor) ["Measurement", "Humidity"]     { channel="fineoffsetweatherstation:gateway:3906700515:humidity-outdoor" }
+Number:Dimensionless      weather_humidity_indoor      "Humidity inside"                     <Humidity>               ["Measurement", "Humidity"]     { unit="%", channel="fineoffsetweatherstation:gateway:3906700515:humidity-indoor" }
+Number:Pressure           weather_pressure_absolute    "Absolute pressure"                   <Pressure>    (gOutdoor) ["Measurement", "Pressure"]     { unit="hPa", channel="fineoffsetweatherstation:gateway:3906700515:pressure-absolute" }
+Number:Pressure           weather_pressure_relative    "Relative pressure"                   <Pressure>    (gOutdoor) ["Measurement", "Pressure"]     { unit="hPa", channel="fineoffsetweatherstation:gateway:3906700515:pressure-relative" }
+Number:Dimensionless      weather_humidity_outdoor     "Humidity outside"                    <Humidity>    (gOutdoor) ["Measurement", "Humidity"]     { unit="%", channel="fineoffsetweatherstation:gateway:3906700515:humidity-outdoor" }
 Number:Angle              weather_direction_wind       "Wind direction"                      <Wind>        (gOutdoor) ["Measurement", "Wind"]         { channel="fineoffsetweatherstation:gateway:3906700515:direction-wind" }
 Number:Speed              weather_speed_wind           "Wind speed"                          <Wind>        (gOutdoor) ["Measurement", "Wind"]         { channel="fineoffsetweatherstation:gateway:3906700515:speed-wind" }
 Number:Speed              weather_speed_gust           "Gust speed"                          <Wind>        (gOutdoor) ["Measurement", "Wind"]         { channel="fineoffsetweatherstation:gateway:3906700515:speed-gust" }
 Number:Illuminance        weather_illumination         "Light intensity"                     <Sun>         (gOutdoor) ["Measurement", "Light"]        { channel="fineoffsetweatherstation:gateway:3906700515:illumination" }
-Number:Intensity          weather_irradiation_uv       "UV radiation"                        <Sun>         (gOutdoor) ["Measurement", "Light"]        { channel="fineoffsetweatherstation:gateway:3906700515:irradiation-uv" }
-Number:Dimensionless      weather_uv_index             "UV Index"                            <Sun>         (gOutdoor) ["Measurement", "Light"]        { channel="fineoffsetweatherstation:gateway:3906700515:uv-index" }
+Number:Intensity          weather_irradiation_uv       "UV radiation"                        <Sun>         (gOutdoor) ["Measurement", "Ultraviolet"]  { unit="mW/m²", channel="fineoffsetweatherstation:gateway:3906700515:irradiation-uv" }
+Number                    weather_uv_index             "UV Index"                            <Sun>         (gOutdoor) ["Measurement", "Ultraviolet"]  { channel="fineoffsetweatherstation:gateway:3906700515:uv-index" }
 Number:Speed              weather_max_day              "Maximum wind speed today"            <Wind>        (gOutdoor) ["Measurement", "Wind"]         { channel="fineoffsetweatherstation:gateway:3906700515:wind-max-day" }
-Number:Speed              weather_rain_rate            "Rainfall rate"                       <Rain>        (gOutdoor) ["Measurement", "Rain"]         { channel="fineoffsetweatherstation:gateway:3906700515:rain-rate" }
-Number:Length             weather_rain_day             "Rainfall today"                      <Rain>        (gOutdoor) ["Measurement", "Rain"]         { channel="fineoffsetweatherstation:gateway:3906700515:rain-day" }
-Number:Length             weather_rain_week            "Rainfall this week"                  <Rain>        (gOutdoor) ["Measurement", "Rain"]         { channel="fineoffsetweatherstation:gateway:3906700515:rain-week" }
-Number:Length             weather_rain_month           "Rainfall this month"                 <Rain>        (gOutdoor) ["Measurement", "Rain"]         { channel="fineoffsetweatherstation:gateway:3906700515:rain-month" }
-Number:Length             weather_rain_year            "Rainfall this year "                 <Rain>        (gOutdoor) ["Measurement", "Rain"]         { channel="fineoffsetweatherstation:gateway:3906700515:rain-year" }
-Number:Length             weather_rain_event           "Amount of rainfall at the last rain" <Rain>        (gOutdoor) ["Measurement", "Rain"]         { channel="fineoffsetweatherstation:gateway:3906700515:rain-event" }
+Number:Speed              weather_rain_rate            "Rainfall rate"                       <Rain>        (gOutdoor) ["Measurement", "Rain"]         { unit="mm/h", channel="fineoffsetweatherstation:gateway:3906700515:rain-rate" }
+Number:Length             weather_rain_day             "Rainfall today"                      <Rain>        (gOutdoor) ["Measurement", "Rain"]         { unit="mm", channel="fineoffsetweatherstation:gateway:3906700515:rain-day" }
+Number:Length             weather_rain_week            "Rainfall this week"                  <Rain>        (gOutdoor) ["Measurement", "Rain"]         { unit="mm", channel="fineoffsetweatherstation:gateway:3906700515:rain-week" }
+Number:Length             weather_rain_month           "Rainfall this month"                 <Rain>        (gOutdoor) ["Measurement", "Rain"]         { unit="mm", channel="fineoffsetweatherstation:gateway:3906700515:rain-month" }
+Number:Length             weather_rain_year            "Rainfall this year "                 <Rain>        (gOutdoor) ["Measurement", "Rain"]         { unit="mm", channel="fineoffsetweatherstation:gateway:3906700515:rain-year" }
+Number:Length             weather_rain_event           "Amount of rainfall at the last rain" <Rain>        (gOutdoor) ["Measurement", "Rain"]         { unit="mm", channel="fineoffsetweatherstation:gateway:3906700515:rain-event" }
 ```

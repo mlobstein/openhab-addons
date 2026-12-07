@@ -16,8 +16,6 @@ import java.math.BigDecimal;
 import java.util.List;
 import java.util.Locale;
 
-import javax.ws.rs.NotSupportedException;
-
 import org.eclipse.jdt.annotation.NonNullByDefault;
 import org.eclipse.jdt.annotation.Nullable;
 import org.openhab.binding.mqtt.generic.mapping.ColorMode;
@@ -31,6 +29,8 @@ import org.openhab.core.types.UnDefType;
 import org.openhab.core.util.ColorUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
+import jakarta.ws.rs.NotSupportedException;
 
 /**
  * Implements a color value.
@@ -82,7 +82,7 @@ public class ColorValue extends Value {
      */
     @Override
     public HSBType parseCommand(Command command) throws IllegalArgumentException {
-        HSBType oldvalue = (state == UnDefType.UNDEF) ? new HSBType() : (HSBType) state;
+        HSBType oldvalue = (state instanceof UnDefType) ? new HSBType() : (HSBType) state;
         if (command instanceof HSBType hsbCommand) {
             return hsbCommand;
         } else if (command instanceof OnOffType onOffCommand) {
@@ -110,7 +110,8 @@ public class ColorValue extends Value {
                         return HSBType.fromRGB(Integer.parseInt(split[0]), Integer.parseInt(split[1]),
                                 Integer.parseInt(split[2]));
                     case XYY:
-                        HSBType tempState = HSBType.fromXY(Float.parseFloat(split[0]), Float.parseFloat(split[1]));
+                        HSBType tempState = ColorUtil
+                                .xyToHsb(new double[] { Double.parseDouble(split[0]), Double.parseDouble(split[1]) });
                         return new HSBType(tempState.getHue(), tempState.getSaturation(), new PercentType(split[2]));
                     default:
                         throw new IllegalArgumentException("Non supported color mode");

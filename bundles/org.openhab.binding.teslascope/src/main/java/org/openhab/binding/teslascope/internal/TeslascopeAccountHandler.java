@@ -37,6 +37,7 @@ import org.slf4j.LoggerFactory;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonParser;
+import com.google.gson.JsonSyntaxException;
 
 /**
  * The {@link TeslascopeAccountHandler} is responsible for handling commands, which are
@@ -68,61 +69,38 @@ public class TeslascopeAccountHandler extends BaseBridgeHandler {
         TeslascopeAccountConfiguration config = this.config;
         if (config != null) {
             try {
-                return webTargets.getVehicleList(config.apiKey, config.personalAccessToken);
+                return webTargets.getVehicleList(config.personalAccessToken);
             } catch (TeslascopeAuthenticationException e) {
-                updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.CONFIGURATION_ERROR,
-                        "Authentication problem: " + e.getMessage());
+                updateStatus(ThingStatusDetail.CONFIGURATION_ERROR, "Authentication problem: " + e.getMessage());
             } catch (TeslascopeCommunicationException e) {
-                updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
-                        "Communication problem: " + e.getMessage());
+                updateStatus(ThingStatusDetail.COMMUNICATION_ERROR, "Communication problem: " + e.getMessage());
             }
         }
         return "";
     }
 
-    public String getDetailedInformation(String publicID) {
+    public String getDetailedInformation(String publicID)
+            throws TeslascopeCommunicationException, TeslascopeAuthenticationException {
         TeslascopeAccountConfiguration config = this.config;
         if (config != null) {
-            try {
-                return webTargets.getDetailedInformation(publicID, config.apiKey, config.personalAccessToken);
-            } catch (TeslascopeAuthenticationException e) {
-                updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.CONFIGURATION_ERROR,
-                        "Authentication problem: " + e.getMessage());
-            } catch (TeslascopeCommunicationException e) {
-                updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
-                        "Communication problem: " + e.getMessage());
-            }
+            return webTargets.getDetailedInformation(publicID, config.personalAccessToken);
         }
         return "";
     }
 
-    public void sendCommand(String publicID, String command) {
+    public void sendCommand(String publicID, String command)
+            throws TeslascopeCommunicationException, TeslascopeAuthenticationException {
         TeslascopeAccountConfiguration config = this.config;
         if (config != null) {
-            try {
-                webTargets.sendCommand(publicID, config.apiKey, config.personalAccessToken, command);
-            } catch (TeslascopeAuthenticationException e) {
-                updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.CONFIGURATION_ERROR,
-                        "Authentication problem: " + e.getMessage());
-            } catch (TeslascopeCommunicationException e) {
-                updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
-                        "Communication problem: " + e.getMessage());
-            }
+            webTargets.sendCommand(publicID, config.personalAccessToken, command);
         }
     }
 
-    public void sendCommand(String publicID, String command, String params) {
+    public void sendCommand(String publicID, String command, String params)
+            throws TeslascopeCommunicationException, TeslascopeAuthenticationException {
         TeslascopeAccountConfiguration config = this.config;
         if (config != null) {
-            try {
-                webTargets.sendCommand(publicID, config.apiKey, config.personalAccessToken, command, params);
-            } catch (TeslascopeAuthenticationException e) {
-                updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.CONFIGURATION_ERROR,
-                        "Authentication problem: " + e.getMessage());
-            } catch (TeslascopeCommunicationException e) {
-                updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
-                        "Communication problem: " + e.getMessage());
-            }
+            webTargets.sendCommand(publicID, config.personalAccessToken, command, params);
         }
     }
 
@@ -134,18 +112,14 @@ public class TeslascopeAccountHandler extends BaseBridgeHandler {
     @Override
     public void initialize() {
         TeslascopeAccountConfiguration localConfig = config = getConfigAs(TeslascopeAccountConfiguration.class);
-        if (!localConfig.apiKey.isBlank() && localConfig.personalAccessToken.isBlank()) {
-            logger.warn(
-                    "ApiKey is deprecated and is expected to stop working in late 2026. Please migrate to a Personal Access Token.");
-        }
-        if (localConfig.apiKey.isBlank() && localConfig.personalAccessToken.isBlank()) {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.CONFIGURATION_ERROR,
-                    "@text/offline.conf-error.no-credentials");
+        if (localConfig.personalAccessToken.isBlank()) {
+            updateStatus(ThingStatusDetail.CONFIGURATION_ERROR, "@text/offline.conf-error.no-credentials");
             return;
         }
         updateStatus(ThingStatus.UNKNOWN);
 
-        this.pollFuture = scheduler.scheduleWithFixedDelay(this::pollStatus, 0, 300, TimeUnit.SECONDS);
+        this.pollFuture = scheduler.scheduleWithFixedDelay(this::pollStatus, 0, localConfig.refreshInterval,
+                TimeUnit.SECONDS);
 
         updateStatus(ThingStatus.ONLINE);
     }
@@ -158,16 +132,26 @@ public class TeslascopeAccountHandler extends BaseBridgeHandler {
 
     private void pollStatus() {
         String responseVehicleList = getVehicleList();
-        JsonArray jsonArrayVehicleList = JsonParser.parseString(responseVehicleList).getAsJsonArray();
-        if (jsonArrayVehicleList.size() > 0) {
-            VehicleList vehicleList = gson.fromJson(jsonArrayVehicleList.get(0), VehicleList.class);
-            if (vehicleList == null) {
-                updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
-                        "@text/offline.comm-error.no-vehicles");
+
+        if (responseVehicleList == null || responseVehicleList.isBlank()) {
+            return; // Status is already updated to OFFLINE in getVehicleList()
+        }
+
+        try {
+            JsonArray jsonArrayVehicleList = JsonParser.parseString(responseVehicleList).getAsJsonArray();
+            if (jsonArrayVehicleList.size() > 0) {
+                VehicleList vehicleList = gson.fromJson(jsonArrayVehicleList.get(0), VehicleList.class);
+                if (vehicleList == null) {
+                    updateStatus(ThingStatusDetail.COMMUNICATION_ERROR, "@text/offline.comm-error.no-vehicles");
+                    return;
+                }
+                updateStatus(ThingStatus.ONLINE);
+            } else {
+                updateStatus(ThingStatusDetail.COMMUNICATION_ERROR, "@text/offline.comm-error.no-vehicles");
             }
-        } else {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
-                    "@text/offline.comm-error.no-vehicles");
+        } catch (JsonSyntaxException e) {
+            logger.debug("Failed to parse vehicle list JSON: {}", e.getMessage(), e);
+            updateStatus(ThingStatusDetail.COMMUNICATION_ERROR, "@text/offline.comm-error.no-json");
         }
     }
 
