@@ -20,13 +20,13 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
-import javax.servlet.http.HttpServlet;
-import javax.servlet.http.HttpServletRequest;
-import javax.servlet.http.HttpServletResponse;
-
 import org.eclipse.jdt.annotation.NonNullByDefault;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
+import jakarta.servlet.http.HttpServlet;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 
 /**
  * The {@code GatewayInterceptorServlet} class acts as the registered end point to receive requests from the La Crosse
@@ -73,7 +73,8 @@ public class LacrosseGatewayInterceptorServlet extends HttpServlet {
      * @param response The HttpServletResponse object
      */
     @Override
-    public void doPut(HttpServletRequest request, HttpServletResponse response) throws IOException {
+    public void doPut(@NonNullByDefault({}) HttpServletRequest request,
+            @NonNullByDefault({}) HttpServletResponse response) throws IOException {
         final String header = request.getHeader("HTTP_IDENTIFY");
 
         String[] parts = new String[] { "" };
@@ -351,7 +352,8 @@ public class LacrosseGatewayInterceptorServlet extends HttpServlet {
      * @param response The HttpServletResponse object
      */
     @Override
-    public void doGet(HttpServletRequest request, HttpServletResponse response) throws IOException {
+    public void doGet(@NonNullByDefault({}) HttpServletRequest request,
+            @NonNullByDefault({}) HttpServletResponse response) throws IOException {
         final StringBuilder html = new StringBuilder(
                 "<!doctype html>\n<html>\n<head>\n\t<title>LacrosseGatewayInterceptorServlet</title>\n</head>\n<body>\n<h1>LacrosseGatewayInterceptorServlet - active</h1>\n");
 
