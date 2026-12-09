@@ -30,6 +30,11 @@ public class PanasonicProjectorBindingConstants {
     public static final ThingTypeUID THING_TYPE_PROJECTOR_SERIAL = new ThingTypeUID(BINDING_ID, "projector-serial");
     public static final ThingTypeUID THING_TYPE_PROJECTOR_TCP = new ThingTypeUID(BINDING_ID, "projector-tcp");
 
-    // Some Channel types
-    public static final String CHANNEL_TYPE_POWER = "power";
+    // All Channel types
+    public static final String POWER = "power";
+    public static final String SOURCE = "source";
+    public static final String PICTUREMODE = "picturemode";
+    public static final String FREEZE = "freeze";
+    public static final String BLANK = "blank";
+    public static final String BUTTON = "button";
 }

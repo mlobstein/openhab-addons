@@ -21,7 +21,6 @@ import java.util.concurrent.TimeUnit;
 import org.eclipse.jdt.annotation.NonNullByDefault;
 import org.eclipse.jdt.annotation.Nullable;
 import org.openhab.binding.panasonicprojector.internal.PanasonicProjectorCommandException;
-import org.openhab.binding.panasonicprojector.internal.PanasonicProjectorCommandType;
 import org.openhab.binding.panasonicprojector.internal.PanasonicProjectorDevice;
 import org.openhab.binding.panasonicprojector.internal.PanasonicProjectorException;
 import org.openhab.binding.panasonicprojector.internal.configuration.PanasonicProjectorConfiguration;
@@ -70,14 +69,13 @@ public class PanasonicProjectorHandler extends BaseThingHandler {
 
     @Override
     public void handleCommand(ChannelUID channelUID, Command command) {
-        final String channelId = channelUID.getId();
         if (command instanceof RefreshType) {
             final Channel channel = this.thing.getChannel(channelUID);
             if (channel != null && getThing().getStatus() == ThingStatus.ONLINE) {
                 updateChannelState(channel);
             }
         } else {
-            sendDataToDevice(PanasonicProjectorCommandType.getCommandType(channelId), command);
+            sendDataToDevice(channelUID.getId(), command);
         }
     }
 
@@ -108,7 +106,7 @@ public class PanasonicProjectorHandler extends BaseThingHandler {
         pollingJob = scheduler.scheduleWithFixedDelay(() -> {
             for (Channel channel : this.thing.getChannels()) {
                 // only query power when projector is off
-                if (isPowerOn || channel.getUID().getId().equals(CHANNEL_TYPE_POWER)) {
+                if (isPowerOn || channel.getUID().getId().equals(POWER)) {
                     updateChannelState(channel);
                 }
             }
@@ -135,12 +133,11 @@ public class PanasonicProjectorHandler extends BaseThingHandler {
 
     private void updateChannelState(Channel channel) {
         try {
-            if (!isLinked(channel.getUID()) && !channel.getUID().getId().equals(CHANNEL_TYPE_POWER)) {
+            if (!isLinked(channel.getUID()) && !channel.getUID().getId().equals(POWER)) {
                 return;
             }
 
-            final State state = queryDataFromDevice(
-                    PanasonicProjectorCommandType.getCommandType(channel.getUID().getId()));
+            final State state = queryDataFromDevice(channel.getUID().getId());
 
             if (state != null) {
                 if (isLinked(channel.getUID())) {
@@ -156,7 +153,7 @@ public class PanasonicProjectorHandler extends BaseThingHandler {
     }
 
     @Nullable
-    private State queryDataFromDevice(PanasonicProjectorCommandType commandType) {
+    private State queryDataFromDevice(String commandType) {
         final PanasonicProjectorDevice remoteController = device.get();
 
         try {
@@ -197,7 +194,7 @@ public class PanasonicProjectorHandler extends BaseThingHandler {
         return UnDefType.UNDEF;
     }
 
-    private void sendDataToDevice(PanasonicProjectorCommandType commandType, Command command) {
+    private void sendDataToDevice(String commandType, Command command) {
         final PanasonicProjectorDevice remoteController = device.get();
 
         try {
