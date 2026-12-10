@@ -1,5 +1,5 @@
-/**
- * Copyright (c) 2010-2024 Contributors to the openHAB project
+/*
+ * Copyright (c) 2010-2026 Contributors to the openHAB project
  *
  * See the NOTICE file(s) distributed with this work for additional
  * information.
@@ -19,9 +19,6 @@ import static org.openhab.binding.openwebnet.internal.OpenWebNetBindingConstants
 import java.util.Set;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
-
-import javax.measure.quantity.Energy;
-import javax.measure.quantity.Power;
 
 import org.eclipse.jdt.annotation.NonNullByDefault;
 import org.eclipse.jdt.annotation.Nullable;
@@ -197,7 +194,7 @@ public class OpenWebNetEnergyHandler extends OpenWebNetThingHandler {
                 send(EnergyManagement.requestCurrentMonthTotalizer(w.value()));
             } catch (OWNException e) {
                 logger.debug("Exception while requesting state for channel {}: {} ", channel, e.getMessage());
-                updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR, e.getMessage());
+                updateStatus(ThingStatusDetail.COMMUNICATION_ERROR, e.getMessage());
             }
         }
     }
@@ -216,8 +213,8 @@ public class OpenWebNetEnergyHandler extends OpenWebNetThingHandler {
     }
 
     @Override
-    protected String ownIdPrefix() {
-        return Who.ENERGY_MANAGEMENT.value().toString();
+    protected Who getManagedWho() {
+        return Who.ENERGY_MANAGEMENT;
     }
 
     @Override
@@ -227,18 +224,14 @@ public class OpenWebNetEnergyHandler extends OpenWebNetThingHandler {
         if (msg.isCommand()) {
             logger.warn("handleMessage() Ignoring unsupported command for thing {}. Frame={}", getThing().getUID(),
                     msg);
-            return;
         } else {
-            // fix: check for correct DIM (ActivePower / 113)
-            if (msg.getDim().equals(EnergyManagement.DimEnergyMgmt.ACTIVE_POWER)) {
-                updateActivePower(msg);
-            } else if (msg.getDim().equals(EnergyManagement.DimEnergyMgmt.PARTIAL_TOTALIZER_CURRENT_DAY)) {
-                updateCurrentDayTotalizer(msg);
-            } else if (msg.getDim().equals(EnergyManagement.DimEnergyMgmt.PARTIAL_TOTALIZER_CURRENT_MONTH)) {
-                updateCurrentMonthTotalizer(msg);
-            } else {
-                logger.debug("handleMessage() Ignoring message {} because it's not related to active power value.",
-                        msg);
+            switch (msg.getDim()) {
+                case null -> logger.warn("handleMessage() Ignoring message {} because dimension is null.", msg);
+                case EnergyManagement.DimEnergyMgmt.ACTIVE_POWER -> updateActivePower(msg);
+                case EnergyManagement.DimEnergyMgmt.PARTIAL_TOTALIZER_CURRENT_DAY -> updateCurrentDayTotalizer(msg);
+                case EnergyManagement.DimEnergyMgmt.PARTIAL_TOTALIZER_CURRENT_MONTH -> updateCurrentMonthTotalizer(msg);
+                default -> logger.warn(
+                        "handleMessage() Ignoring message {} because it's not related to active power value.", msg);
             }
         }
     }
@@ -252,7 +245,7 @@ public class OpenWebNetEnergyHandler extends OpenWebNetThingHandler {
         Integer activePower;
         try {
             activePower = Integer.parseInt(msg.getDimValues()[0]);
-            updateState(CHANNEL_POWER, new QuantityType<Power>(activePower, Units.WATT));
+            updateState(CHANNEL_POWER, new QuantityType<>(activePower, Units.WATT));
         } catch (FrameException e) {
             logger.warn("FrameException on frame {}: {}", msg, e.getMessage());
             updateState(CHANNEL_POWER, UnDefType.UNDEF);
@@ -271,7 +264,7 @@ public class OpenWebNetEnergyHandler extends OpenWebNetThingHandler {
         Double currentDayEnergy;
         try {
             currentDayEnergy = Double.parseDouble(msg.getDimValues()[0]) / 1000d;
-            updateState(CHANNEL_ENERGY_TOTALIZER_DAY, new QuantityType<Energy>(currentDayEnergy, Units.KILOWATT_HOUR));
+            updateState(CHANNEL_ENERGY_TOTALIZER_DAY, new QuantityType<>(currentDayEnergy, Units.KILOWATT_HOUR));
         } catch (FrameException e) {
             logger.warn("FrameException on frame {}: {}", msg, e.getMessage());
             updateState(CHANNEL_ENERGY_TOTALIZER_DAY, UnDefType.UNDEF);
@@ -290,8 +283,7 @@ public class OpenWebNetEnergyHandler extends OpenWebNetThingHandler {
         Double currentMonthEnergy;
         try {
             currentMonthEnergy = Double.parseDouble(msg.getDimValues()[0]) / 1000d;
-            updateState(CHANNEL_ENERGY_TOTALIZER_MONTH,
-                    new QuantityType<Energy>(currentMonthEnergy, Units.KILOWATT_HOUR));
+            updateState(CHANNEL_ENERGY_TOTALIZER_MONTH, new QuantityType<>(currentMonthEnergy, Units.KILOWATT_HOUR));
         } catch (FrameException e) {
             logger.warn("FrameException on frame {}: {}", msg, e.getMessage());
             updateState(CHANNEL_ENERGY_TOTALIZER_MONTH, UnDefType.UNDEF);

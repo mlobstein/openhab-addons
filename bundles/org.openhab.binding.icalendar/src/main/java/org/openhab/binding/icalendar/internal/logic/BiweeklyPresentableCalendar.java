@@ -1,5 +1,5 @@
-/**
- * Copyright (c) 2010-2024 Contributors to the openHAB project
+/*
+ * Copyright (c) 2010-2026 Contributors to the openHAB project
  *
  * See the NOTICE file(s) distributed with this work for additional
  * information.
@@ -61,10 +61,14 @@ import biweekly.util.com.google.ical.compat.javautil.DateIterator;
  * @author Michael Wodniok - Added logic for events moved with "RECURRENCE-ID" (issue 9647)
  * @author Michael Wodniok - Extended logic for defined behavior with parallel current events
  *         (issue 10808)
+ * @author Christian Heinemann - Extension for the time-based filtering strategy
+ * @author Michael Weger - Serialized queries, as biweekly's ICalTimeZone is not thread safe (issue 22598)
  */
 @NonNullByDefault
 class BiweeklyPresentableCalendar extends AbstractPresentableCalendar {
     private static final Duration ONE_DAY = Duration.ofDays(1).minusNanos(1);
+    // The bridge and its EventFilter things query one instance from different threads. All queries are synchronized,
+    // because evaluating recurrences uses biweekly's ICalTimeZone, which is not thread safe.
     private final ICalendar usedCalendar;
 
     BiweeklyPresentableCalendar(InputStream streamed) throws IOException, CalendarException {
@@ -78,7 +82,7 @@ class BiweeklyPresentableCalendar extends AbstractPresentableCalendar {
     }
 
     @Override
-    public @Nullable Event getCurrentEvent(Instant instant) {
+    public synchronized @Nullable Event getCurrentEvent(Instant instant) {
         final VEventWPeriod currentComponentWPeriod = this.getCurrentComponentWPeriod(instant);
         if (currentComponentWPeriod == null) {
             return null;
@@ -88,22 +92,22 @@ class BiweeklyPresentableCalendar extends AbstractPresentableCalendar {
     }
 
     @Override
-    public List<Event> getJustBegunEvents(Instant frameBegin, Instant frameEnd) {
-        return this.getVEventWPeriodsBetween(frameBegin, frameEnd, 0).stream().map(e -> e.toEvent())
-                .collect(Collectors.toList());
+    public synchronized List<Event> getJustBegunEvents(Instant frameBegin, Instant frameEnd) {
+        return this.getVEventWPeriodsBetween(frameBegin, frameEnd, 0, EventTimeFilter.searchByStart()).stream()
+                .map(VEventWPeriod::toEvent).collect(Collectors.toList());
     }
 
     @Override
-    public List<Event> getJustEndedEvents(Instant frameBegin, Instant frameEnd) {
-        return this.getVEventWPeriodsBetween(frameBegin, frameEnd, 0, true).stream().map(e -> e.toEvent())
-                .collect(Collectors.toList());
+    public synchronized List<Event> getJustEndedEvents(Instant frameBegin, Instant frameEnd) {
+        return this.getVEventWPeriodsBetween(frameBegin, frameEnd, 0, EventTimeFilter.searchByJustEnded()).stream()
+                .map(VEventWPeriod::toEvent).collect(Collectors.toList());
     }
 
     @Override
-    public @Nullable Event getNextEvent(Instant instant) {
-        final Collection<VEventWPeriod> candidates = new ArrayList<VEventWPeriod>();
-        final Collection<VEvent> negativeEvents = new ArrayList<VEvent>();
-        final Collection<VEvent> positiveEvents = new ArrayList<VEvent>();
+    public synchronized @Nullable Event getNextEvent(Instant instant) {
+        final Collection<VEventWPeriod> candidates = new ArrayList<>();
+        final Collection<VEvent> negativeEvents = new ArrayList<>();
+        final Collection<VEvent> positiveEvents = new ArrayList<>();
         classifyEvents(positiveEvents, negativeEvents);
         for (final VEvent currentEvent : positiveEvents) {
             final DateIterator startDates = this.getRecurredEventDateIterator(currentEvent);
@@ -137,27 +141,27 @@ class BiweeklyPresentableCalendar extends AbstractPresentableCalendar {
     }
 
     @Override
-    public boolean isEventPresent(Instant instant) {
+    public synchronized boolean isEventPresent(Instant instant) {
         return (this.getCurrentComponentWPeriod(instant) != null);
     }
 
     @Override
-    public List<Event> getFilteredEventsBetween(Instant begin, Instant end, @Nullable EventTextFilter filter,
-            int maximumCount) {
-        List<VEventWPeriod> candidates = this.getVEventWPeriodsBetween(begin, end, maximumCount);
+    public synchronized List<Event> getFilteredEventsBetween(Instant begin, Instant end,
+            EventTimeFilter eventTimeFilter, @Nullable EventTextFilter eventTextFilter, int maximumCount) {
+        List<VEventWPeriod> candidates = this.getVEventWPeriodsBetween(begin, end, maximumCount, eventTimeFilter);
         final List<Event> results = new ArrayList<>(candidates.size());
 
-        if (filter != null) {
+        if (eventTextFilter != null) {
             Pattern filterPattern;
-            if (filter.type == Type.TEXT) {
-                filterPattern = Pattern.compile(".*" + Pattern.quote(filter.value) + ".*",
+            if (eventTextFilter.type == Type.TEXT) {
+                filterPattern = Pattern.compile(".*" + Pattern.quote(eventTextFilter.value) + ".*",
                         Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
             } else {
-                filterPattern = Pattern.compile(filter.value);
+                filterPattern = Pattern.compile(eventTextFilter.value);
             }
 
             Class<? extends TextProperty> propertyClass;
-            switch (filter.field) {
+            switch (eventTextFilter.field) {
                 case SUMMARY:
                     propertyClass = Summary.class;
                     break;
@@ -199,28 +203,16 @@ class BiweeklyPresentableCalendar extends AbstractPresentableCalendar {
     }
 
     /**
-     * Finds events which begin in the given frame.
+     * Finds events which begin in the given frame by end time and date
      *
      * @param frameBegin Begin of the frame where to search events.
      * @param frameEnd End of the time frame where to search events.
      * @param maximumPerSeries Limit the results per series. Set to 0 for no limit.
-     * @return All events which begin in the time frame.
-     */
-    private List<VEventWPeriod> getVEventWPeriodsBetween(Instant frameBegin, Instant frameEnd, int maximumPerSeries) {
-        return this.getVEventWPeriodsBetween(frameBegin, frameEnd, maximumPerSeries, false);
-    }
-
-    /**
-     * Finds events which begin in the given frame by end time and date
-     *
-     * @param frameBegin Begin of the frame where to search events.
-     * @param frameEnd End of the time frame where to search events. The Instant is inclusive when searchByEnd is true.
-     * @param maximumPerSeries Limit the results per series. Set to 0 for no limit.
-     * @param searchByEnd Whether to search by begin of the event or by end.
+     * @param eventTimeFilter Strategy that decides which events should be considered in the time frame.
      * @return All events which begin in the time frame.
      */
     private List<VEventWPeriod> getVEventWPeriodsBetween(Instant frameBegin, Instant frameEnd, int maximumPerSeries,
-            boolean searchByEnd) {
+            EventTimeFilter eventTimeFilter) {
         final List<VEvent> positiveEvents = new ArrayList<>();
         final List<VEvent> negativeEvents = new ArrayList<>();
         classifyEvents(positiveEvents, negativeEvents);
@@ -232,17 +224,15 @@ class BiweeklyPresentableCalendar extends AbstractPresentableCalendar {
             if (duration == null) {
                 duration = Duration.ZERO;
             }
-            positiveBeginDates.advanceTo(Date.from(frameBegin.minus(searchByEnd ? duration : Duration.ZERO)));
+            positiveBeginDates.advanceTo(Date.from(eventTimeFilter.searchFrom(frameBegin, duration)));
             int foundInSeries = 0;
             while (positiveBeginDates.hasNext()) {
                 final Instant begInst = positiveBeginDates.next().toInstant();
-                if ((!searchByEnd && (begInst.isAfter(frameEnd) || begInst.equals(frameEnd)))
-                        || (searchByEnd && begInst.plus(duration).isAfter(frameEnd))) {
+                if (eventTimeFilter.eventAfterFrame(frameEnd, begInst, duration)) {
                     break;
                 }
                 // biweekly is not as precise as java.time. An exact check is required.
-                if ((!searchByEnd && begInst.isBefore(frameBegin))
-                        || (searchByEnd && begInst.plus(duration).isBefore(frameBegin))) {
+                if (eventTimeFilter.eventBeforeFrame(frameBegin, begInst, duration)) {
                     continue;
                 }
 
@@ -298,8 +288,8 @@ class BiweeklyPresentableCalendar extends AbstractPresentableCalendar {
      * @return A VEventWPeriod describing the event or null if there is none.
      */
     private @Nullable VEventWPeriod getCurrentComponentWPeriod(Instant instant) {
-        final List<VEvent> negativeEvents = new ArrayList<VEvent>();
-        final List<VEvent> positiveEvents = new ArrayList<VEvent>();
+        final List<VEvent> negativeEvents = new ArrayList<>();
+        final List<VEvent> positiveEvents = new ArrayList<>();
         classifyEvents(positiveEvents, negativeEvents);
 
         VEventWPeriod earliestEndingEvent = null;
@@ -440,7 +430,9 @@ class BiweeklyPresentableCalendar extends AbstractPresentableCalendar {
             final String title = eventSummary != null ? eventSummary.getValue() : "-";
             final Description eventDescription = vEvent.getDescription();
             final String description = eventDescription != null ? eventDescription.getValue() : "";
-            return new Event(title, start, end, description);
+            final Location eventLocation = vEvent.getLocation();
+            final String location = eventLocation != null ? eventLocation.getValue() : "";
+            return new Event(title, start, end, description, location);
         }
     }
 }
