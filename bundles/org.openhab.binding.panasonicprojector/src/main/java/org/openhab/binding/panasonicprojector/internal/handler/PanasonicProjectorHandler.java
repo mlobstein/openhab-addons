@@ -1,5 +1,5 @@
 /**
- * Copyright (c) 2010-2024 Contributors to the openHAB project
+ * Copyright (c) 2010-2026 Contributors to the openHAB project
  *
  * See the NOTICE file(s) distributed with this work for additional
  * information.
@@ -54,6 +54,7 @@ public class PanasonicProjectorHandler extends BaseThingHandler {
 
     private final Logger logger = LoggerFactory.getLogger(PanasonicProjectorHandler.class);
     private final SerialPortManager serialPortManager;
+    private final Object sequenceLock = new Object();
 
     private @Nullable ScheduledFuture<?> pollingJob;
     private Optional<PanasonicProjectorDevice> device = Optional.empty();
@@ -69,13 +70,15 @@ public class PanasonicProjectorHandler extends BaseThingHandler {
 
     @Override
     public void handleCommand(ChannelUID channelUID, Command command) {
-        if (command instanceof RefreshType) {
-            final Channel channel = this.thing.getChannel(channelUID);
-            if (channel != null && getThing().getStatus() == ThingStatus.ONLINE) {
-                updateChannelState(channel);
+        synchronized (sequenceLock) {
+            if (command instanceof RefreshType) {
+                final Channel channel = this.thing.getChannel(channelUID);
+                if (channel != null && getThing().getStatus() == ThingStatus.ONLINE) {
+                    updateChannelState(channel);
+                }
+            } else {
+                sendDataToDevice(channelUID.getId(), command);
             }
-        } else {
-            sendDataToDevice(channelUID.getId(), command);
         }
     }
 
@@ -88,7 +91,7 @@ public class PanasonicProjectorHandler extends BaseThingHandler {
         } else if (THING_TYPE_PROJECTOR_TCP.equals(thing.getThingTypeUID())) {
             device = Optional.of(new PanasonicProjectorDevice(config));
         } else {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.CONFIGURATION_ERROR);
+            updateStatus(ThingStatusDetail.CONFIGURATION_ERROR);
             return;
         }
 
@@ -104,10 +107,12 @@ public class PanasonicProjectorHandler extends BaseThingHandler {
         cancelPollingJob();
 
         pollingJob = scheduler.scheduleWithFixedDelay(() -> {
-            for (Channel channel : this.thing.getChannels()) {
-                // only query power when projector is off
-                if (isPowerOn || channel.getUID().getId().equals(POWER)) {
-                    updateChannelState(channel);
+            synchronized (sequenceLock) {
+                for (Channel channel : this.thing.getChannels()) {
+                    // only query power when projector is off
+                    if (isPowerOn || channel.getUID().getId().equals(POWER)) {
+                        updateChannelState(channel);
+                    }
                 }
             }
         }, 0, (pollingInterval > 0) ? pollingInterval : DEFAULT_POLLING_INTERVAL_SEC, TimeUnit.SECONDS);
