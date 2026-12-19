@@ -26,11 +26,11 @@
 				<context>serial-port</context>
 				<limitToOptions>false</limitToOptions>
 				<label>Serial Port</label>
-				<description>Serial Port to Use for Connecting to the Panasonic Projector</description>
+				<description>Serial port to use for connecting to the projector</description>
 			</parameter>
 			<parameter name="pollingInterval" type="integer" min="5" max="60" unit="s" required="false">
 				<label>Polling Interval</label>
-				<description>Configures How Often to Poll the Projector for Updates (5-60; Default 10)</description>
+				<description>Configures how often to poll the projector for updates (5-60; Default 10)</description>
 				<default>10</default>
 			</parameter>
 		</config-description>
@@ -66,7 +66,7 @@
 			</parameter>
 			<parameter name="pollingInterval" type="integer" min="5" max="60" unit="s" required="false">
 				<label>Polling Interval</label>
-				<description>Configures How Often to Poll the Projector for Updates (5-60; Default 10)</description>
+				<description>Configures how often to poll the projector for updates (5-60; Default 10)</description>
 				<default>10</default>
 			</parameter>
 		</config-description>
@@ -76,7 +76,11 @@
 	<channel-type id="source">
 		<item-type>String</item-type>
 		<label>Source</label>
-		<description>Retrieve or Set the Input Source</description>
+		<description>Retrieve or set the Source input</description>
+		<tags>
+			<point>Control</point>
+			<property>MediaControl</property>
+		</tags>
 		<state>
 			<options>
 				<option value="HD1">HDMI1</option>
@@ -92,7 +96,11 @@
 	<channel-type id="picturemode">
 		<item-type>String</item-type>
 		<label>Picture Mode</label>
-		<description>Retrieve or Set the Picture Mode</description>
+		<description>Retrieve or set the Picture Mode</description>
+		<tags>
+			<point>Control</point>
+			<property>Mode</property>
+		</tags>
 		<state>
 			<options>
 				<option value="NOR">Normal</option>
@@ -108,17 +116,29 @@
 	<channel-type id="freeze">
 		<item-type>Switch</item-type>
 		<label>Freeze Image</label>
-		<description>Turn the Freeze Image Mode On or Off</description>
+		<description>Turn the Freeze Image mode on or off</description>
+		<tags>
+			<point>Switch</point>
+			<property>Mode</property>
+		</tags>
 	</channel-type>
 	<channel-type id="blank">
 		<item-type>Switch</item-type>
 		<label>Screen Blank</label>
-		<description>Turn the Screen Blank On or Off - Do not toggle this switch continuously over a short period of time</description>
+		<description>Turn the Screen Blank mode on or off - Do not toggle this switch continuously over a short period of time</description>
+		<tags>
+			<point>Switch</point>
+			<property>Mode</property>
+		</tags>
 	</channel-type>
 	<channel-type id="button" advanced="true">
 		<item-type>String</item-type>
 		<label>Button</label>
-		<description>Send a Button Command to the Projector</description>
+		<description>Send a Button command to the projector</description>
+		<tags>
+			<point>Control</point>
+			<property>MediaControl</property>
+		</tags>
 		<state>
 			<options>
 				<option value="OMN">Menu</option>
